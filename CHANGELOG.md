@@ -5,6 +5,20 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Numeració
 
 ## [Sin publicar]
 
+## [1.19.0] - 2026-12-15
+
+### Añadido
+
+- **Bloque `mouse`** (grupo `basic`): ratón más rápido en el modo juego. El modo juego no usa la velocidad ni la
+  aceleración del ratón del escritorio y, con un ratón o el touchpad de un teclado, el cursor apenas avanza en una tele
+  4K. El bloque pide un multiplicador (1 = normal) y lo pasa a gamescope (`--mouse-sensitivity`) desde
+  `~/.config/environment.d/91-ps5-bazzite-toolbox-mouse.conf`. Cuenta la próxima vez que entras en el modo juego. No
+  se aplica por defecto: es a tu gusto.
+- **`copiarNas --apagar`**: apaga la consola cuando terminan todas las copias (bien o mal; el resultado queda en
+  `copiarNas -e`). Con rutas, copia y programa el apagado; sin rutas, lo programa para las copias que ya están en
+  marcha. `copiarNas --no-apagar` lo anula y `copiarNas -e` avisa si está previsto. El apagado lo hace una unidad de
+  usuario de systemd, así que sigue aunque cierres la terminal y no pide contraseña.
+
 ## [1.18.1] - 2026-11-25
 
 ### Arreglado
@@ -589,7 +603,8 @@ Primera versión publicada.
 - Quien usaba la versión sin publicar (`ps5-toolbox.sh`): las respuestas de `~/.config/ps5-bazzite-postinstall.conf`
   pasan solas a `~/.config/ps5-bazzite-toolbox.conf`; los atajos se rehacen con el bloque `atajos`.
 
-[Sin publicar]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.18.1...HEAD
+[Sin publicar]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.19.0...HEAD
+[1.19.0]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.18.1...v1.19.0
 [1.18.1]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.18.0...v1.18.1
 [1.18.0]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.16.1...v1.17.0

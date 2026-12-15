@@ -8,7 +8,7 @@
 #  - PortProton and Steam: add or remove a Windows game (PortProton + Desktop + Steam + "PortProton" collection),
 #    sync the collection; global PortProton defaults (setup block "portproton"). Tools: space taken by each folder,
 #    a backup of the home folder (picking what goes) that restores here or on another install.
-#  - Settings (setup): blocks that adapt the image, in groups: basic (language, USB drive, controller, boot splash,
+#  - Settings (setup): blocks that adapt the image, in groups: basic (language, USB drive, controller, mouse, boot splash,
 #    kernel messages, warm reboot), performance (VRAM and GTT, 40 GPU units, memory, fans), NAS (mount, copies,
 #    ROMs/BIOS/media), games (emulators, PortProton, Unifideck), desktop (trash, firewall, browsers, folder sizes,
 #    the monitor in a phone's browser). Each explains what it changes, why and how to undo it, and asks.
@@ -44,11 +44,11 @@
 #   bash ps5-bazzite-toolbox.sh --lang es|en [...]      # interface language (before the other options); saved. Default: the system
 #                                               locale (LANG/LC_ALL/LC_MESSAGES starting with "es" = Spanish, else English)
 # Setup blocks, by group (a group name also works with --only; old block names too):
-#   basic: language usbdisk controller splash kernelmsg warmreboot · performance: vram gpu40 memory fans
+#   basic: language usbdisk controller mouse splash kernelmsg warmreboot · performance: vram gpu40 memory fans
 #   nas: nas · games: emulators portproton unifideck · desktop: trash firewall browsers space monitorweb
 set -uo pipefail
 
-TOOLBOX_VERSION=1.18.1                   # bump on every release (see CHANGELOG.md and release.sh)
+TOOLBOX_VERSION=1.19.0                   # bump on every release (see CHANGELOG.md and release.sh)
 TOOLBOX_REPO=fitamix/ps5-bazzite-toolbox
 TOOLBOX_BIN=$HOME/.local/bin/ps5-bazzite-toolbox                      # where --install puts it
 TOOLBOX_DESKTOP=$HOME/.local/share/applications/ps5-bazzite-toolbox.desktop
@@ -162,7 +162,7 @@ EDGE_FLAGS=$HOME/.var/app/com.microsoft.Edge/config/edge-flags.conf
 # Setup blocks in groups (the order they run in): "group|Spanish title|English title|blocks". A group name works
 # wherever a block name does (--only performance, menu 52), and runs all its blocks.
 BLOCK_GROUPS=(
-    "basic|Básico|Basic|language usbdisk controller splash kernelmsg warmreboot"
+    "basic|Básico|Basic|language usbdisk controller mouse splash kernelmsg warmreboot"
     "performance|Rendimiento|Performance|vram gpu40 memory fans"
     "nas|NAS|NAS|nas"
     "games|Juegos y emuladores|Games and emulators|emulators portproton unifideck"
@@ -1058,6 +1058,50 @@ EOF
     sudo systemctl disable --now smartd.service 2>/dev/null
     command -v kwriteconfig6 >/dev/null && kwriteconfig6 --file kded6rc --group Module-smart --key autoload false
     return 0
+}
+
+# --- mouse ---------------------------------------------------------------------------------------
+# Game Mode (gamescope) ignores the desktop's pointer speed and acceleration: a mouse or a keyboard touchpad crawls
+# across a 4K screen. gamescope only has a multiplier, --mouse-sensitivity. gamescope-session-plus has no variable for
+# extra arguments, but it starts $GAMESCOPE_BIN when set (unquoted: "binary options" works, no wrapper file to lose)
+# and sources ~/.config/environment.d/*.conf before that.
+GS_MOUSE_CONF=$HOME/.config/environment.d/91-ps5-bazzite-toolbox-mouse.conf
+GS_BIN=/usr/bin/gamescope
+mouse_normal() { [[ ${1:-1} =~ ^1([.,]0*)?$ ]]; }
+desc_mouse() {
+    section
+    say "$(L "Multiplica el movimiento del ratón en el modo juego (gamescope --mouse-sensitivity), en $GS_MOUSE_CONF." "Multiplies mouse movement in Game Mode (gamescope --mouse-sensitivity), in $GS_MOUSE_CONF.")"
+    say "$(L "Ahora: $(sed -n 's/.*--mouse-sensitivity \([0-9.]*\).*/\1/p' "$GS_MOUSE_CONF" 2>/dev/null | head -1 | grep . || echo '1 (normal)')." "Now: $(sed -n 's/.*--mouse-sensitivity \([0-9.]*\).*/\1/p' "$GS_MOUSE_CONF" 2>/dev/null | head -1 | grep . || echo '1 (normal)').")"
+    say "$(L "POR QUÉ: el modo juego no usa la velocidad ni la aceleración del ratón del escritorio; con un ratón o el" "WHY: Game Mode doesn't use the desktop's pointer speed or acceleration; with a mouse or a keyboard")"
+    say "$(L "  touchpad de un teclado, el cursor apenas avanza en una tele 4K. Solo admite un multiplicador (sin aceleración)." "  touchpad the cursor barely moves on a 4K TV. It only takes a multiplier (no acceleration).")"
+    say "$(L "DESHACER: rm $GS_MOUSE_CONF (o vuelve a aplicar el bloque con 1). Cuenta la próxima vez que entres en el modo juego." "UNDO: rm $GS_MOUSE_CONF (or apply the block again with 1). Takes effect the next time you enter Game Mode.")"
+    say "$(L "En el escritorio, la velocidad se cambia en Preferencias → Ratón y touchpad." "On the desktop, change the speed in System Settings → Mouse & Touchpad.")"
+}
+check_mouse() {
+    [ -x "$GS_BIN" ] && "$GS_BIN" --help 2>&1 | grep -q -- --mouse-sensitivity || return 2   # no gamescope, or too old
+    local want=${MOUSE_SPEED:-}
+    [ -n "$want" ] || return 1                                     # never chosen: pending
+    if mouse_normal "$want"; then [ ! -e "$GS_MOUSE_CONF" ]; return; fi
+    grep -qsx "GAMESCOPE_BIN=\"$GS_BIN --mouse-sensitivity $want\"" "$GS_MOUSE_CONF" || return 1
+}
+apply_mouse() {
+    local before=${MOUSE_SPEED:-}
+    value MOUSE_SPEED "$(L "Multiplicador del ratón en el modo juego (1 = normal; p. ej. 1.5, 2, 3)" "Game Mode mouse multiplier (1 = normal; e.g. 1.5, 2, 3)")" "${MOUSE_SPEED:-2}"
+    MOUSE_SPEED=${MOUSE_SPEED/,/.}
+    if ! [[ $MOUSE_SPEED =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v v="$MOUSE_SPEED" 'BEGIN { exit !(v > 0 && v <= 10) }'; then
+        echo "$(L "Valor no válido: $MOUSE_SPEED (un número entre 0.1 y 10)." "Invalid value: $MOUSE_SPEED (a number between 0.1 and 10).")" >&2
+        remember MOUSE_SPEED "$before"; return 1
+    fi
+    remember MOUSE_SPEED "$MOUSE_SPEED"
+    if mouse_normal "$MOUSE_SPEED"; then
+        rm -f "$GS_MOUSE_CONF"
+        say "$(L "Ratón normal en el modo juego (cuenta la próxima vez que entres en él)." "Normal mouse in Game Mode (takes effect the next time you enter it).")"
+        return 0
+    fi
+    mkdir -p "${GS_MOUSE_CONF%/*}" &&
+        printf '%s\n' "# ps5-bazzite-toolbox (bloque mouse): ratón multiplicado en el modo juego. Deshacer: borrar este fichero." \
+            "GAMESCOPE_BIN=\"$GS_BIN --mouse-sensitivity $MOUSE_SPEED\"" >"$GS_MOUSE_CONF" || return 1
+    say "$(L "Ratón x$MOUSE_SPEED en el modo juego: cuenta la próxima vez que entres en él (pasa al escritorio y vuelve)." "Mouse x$MOUSE_SPEED in Game Mode: takes effect the next time you enter it (switch to the desktop and back).")"
 }
 
 # --- papelera ------------------------------------------------------------------------------------
@@ -2208,6 +2252,7 @@ part_title() {                           # part_title PART -> what it does, in a
         disk) L "sin consultas SMART de KDE al disco" "no KDE SMART queries to the drive" ;;
         bt) L "Bluetooth que se recupera solo al arrancar (ps5-bt-guard)" "Bluetooth that recovers by itself at boot (ps5-bt-guard)" ;;
         steambt) L "Bluetooth de Steam siempre activado" "Steam's Bluetooth always on" ;;
+        mouse) L "ratón más rápido en el modo juego" "faster mouse in Game Mode" ;;
         zram) L "tamaño y compresor de la zram" "zram size and compressor" ;;
         swapdisco) L "swap en el disco detrás de la zram" "swap on disk behind zram" ;;
         memoria) L "ajustes del kernel para cuando falta RAM (en pruebas)" "kernel settings for when RAM runs short (experimental)" ;;
@@ -2299,6 +2344,7 @@ default_for() {
         warmreboot) echo N ;;
         hdmi) warm_on && echo S || echo N ;;    # only by name ("--only hdmi"): part of warmreboot now
         navegadores) echo N ;;
+        mouse) echo N ;;                 # a preference: only if the cursor is too slow for you in Game Mode
         monitorweb) echo N ;;            # a server always listening: only if you want it            # loses the browser's saved logins: only if the wallet prompt bothers you
         nas) [ -n "${NAS_IP:-}" ] && echo S || echo N ;;
         bios|media) echo N ;;
@@ -5164,6 +5210,8 @@ Copias con el NAS sin trabar el sistema (rsync en segundo plano, prioridad de di
   copiarNas nas:RUTA                       del NAS a la carpeta actual
   copiarNas -e                             las copias en marcha y las últimas; sigue la que está en marcha
   copiarNas --parar                        para las copias en marcha (repetirla luego sigue donde iba)
+  copiarNas --apagar [ORIGEN... DESTINO]   apaga la consola cuando terminen todas las copias (sin rutas: las que
+                                           ya están en marcha); copiarNas --no-apagar lo anula
 
 Rutas del NAS: ~/NAS/... (Tab autocompleta) o nas:RUTA (relativa a la carpeta compartida).
   copiarNas nas:PS5/juegos/X ~/Games       del NAS a la PS5
@@ -5179,6 +5227,8 @@ Copies with the NAS without freezing the system (rsync in the background, lowest
   copiarNas nas:PATH                       from the NAS to the current folder
   copiarNas -e                             running and recent copies; follows the running one
   copiarNas --parar                        stops the running copies (running it again later resumes it)
+  copiarNas --apagar [SOURCE... DEST]      powers the console off when every copy has ended (no paths: the ones
+                                           already running); copiarNas --no-apagar cancels it
 
 NAS paths: ~/NAS/... (Tab completes them) or nas:PATH (relative to the shared folder).
   copiarNas nas:PS5/games/X ~/Games        from the NAS to the PS5
@@ -5234,8 +5284,27 @@ copy_status() {
             esac
         fi
     done
+    copy_off_armed && echo "$(L "${Y}La consola se apagará al terminar las copias$N (copiarNas --no-apagar lo anula)." "${Y}The console will power off when the copies end$N (copiarNas --no-apagar cancels it).")"
     [ $n -gt 0 ] && [ -t 1 ] && { echo; copy_follow "copiar-$(basename "$last" .log).service" "$last"; }
     return 0
+}
+# --apagar: a separate user unit waits until no copiar-* unit is active and then powers off. It runs under the user
+# manager (not the SSH session), so it survives closing the terminal and logind lets it power off without a password.
+# Its name must not start with copiar-, or it would wait for itself.
+COPY_OFF_UNIT=apagar-tras-copia
+copy_off_armed() { systemctl --user is-active -q "$COPY_OFF_UNIT.service" 2>/dev/null; }
+copy_off_arm() {
+    copy_off_armed && { echo "$(L "Ya estaba previsto apagar la consola al terminar las copias." "Powering off after the copies was already set.")"; return 0; }
+    [ -n "$(copy_running)" ] || { echo "$(L "No hay copias en marcha: no hay nada que esperar para apagar." "No copies running: nothing to wait for before powering off.")"; return 1; }
+    systemd-run --user --quiet --collect --unit="$COPY_OFF_UNIT" -- bash -c '
+        while systemctl --user list-units --plain --no-legend --state=active "copiar-*.service" | grep -q .; do sleep 30; done
+        sleep 10; systemctl poweroff' ||
+        { echo "$(L "No he podido programar el apagado." "Could not schedule the power-off.")" >&2; return 1; }
+    echo "$(L "${Y}La consola se apagará cuando terminen todas las copias$N (bien o mal; el resultado queda en copiarNas -e). Para anularlo: copiarNas --no-apagar" "${Y}The console will power off when every copy has ended$N (well or not; the result stays in copiarNas -e). To cancel: copiarNas --no-apagar")"
+}
+copy_off_cancel() {
+    copy_off_armed || { echo "$(L "No había ningún apagado previsto." "No power-off was scheduled.")"; return 0; }
+    systemctl --user stop "$COPY_OFF_UNIT.service" && echo "$(L "Apagado anulado: las copias siguen y la consola se queda encendida." "Power-off cancelled: the copies go on and the console stays on.")"
 }
 copy_stop() {
     local units u; units=$(copy_running)
@@ -5246,14 +5315,16 @@ copy_stop() {
     for u in $units; do systemctl --user stop "$u"; done
     echo "$(L "Paradas." "Stopped.")"
 }
-copy_nas() {                             # copy_nas [-s] [-n] SOURCE... [DEST]
+copy_nas() {                             # copy_nas [-s] [-n] [--apagar] SOURCE... [DEST]
     case ${1:-} in del|hacia|auto) shift ;; esac        # the first wrappers passed a direction: now it comes from the paths
-    local dir yes=0 prio=idle m a p dest='' onnas=0 total avail dfdir id log unit opts=() srcs=() args=()
+    local dir yes=0 prio=idle off=0 m a p dest='' onnas=0 total avail dfdir id log unit opts=() srcs=() args=()
     while [ $# -gt 0 ]; do
         case $1 in
             -h|--help|--ayuda) copy_usage; return 0 ;;
             -e|--estado|--status) copy_status; return ;;
             --parar|--stop) copy_stop; return ;;
+            --no-apagar|--no-poweroff) copy_off_cancel; return ;;
+            --apagar|--poweroff) off=1 ;;
             -s) yes=1 ;;
             -n) prio=normal ;;
             --) shift; args+=("$@"); break ;;
@@ -5262,7 +5333,10 @@ copy_nas() {                             # copy_nas [-s] [-n] SOURCE... [DEST]
         esac
         shift
     done
-    [ ${#args[@]} -gt 0 ] || { copy_usage; return 2; }
+    if [ ${#args[@]} -eq 0 ]; then
+        [ $off = 1 ] && { copy_off_arm; return; }          # --apagar alone: for the copies already running
+        copy_usage; return 2
+    fi
     m=$(nas_mnt); [ -n "$m" ] || { echo "$(L "No hay NAS montado: aplica antes el bloque nas (ajustes)." "No NAS mounted: apply the nas block first (settings).")" >&2; return 1; }
     nas_dir_ok "$m" || { echo "$(L "No llego al NAS ($m): ¿está encendido?" "Can't reach the NAS ($m): is it on?")" >&2; return 1; }
     m=$(realpath "$m")
@@ -5307,6 +5381,7 @@ copy_nas() {                             # copy_nas [-s] [-n] SOURCE... [DEST]
         bash -c 'rsync "$@"; rc=$?; echo; echo "== fin: $rc"' rsync "${opts[@]}" -- "${srcs[@]}" "$dest/" ||
         { echo "$(L "No he podido lanzar la copia." "Could not start the copy.")" >&2; return 1; }
     sleep 1
+    [ $off = 1 ] && copy_off_arm
     copy_follow "$unit.service" "$log"
 }
 

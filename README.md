@@ -196,6 +196,7 @@ detects or asks.
 | [`language`](#language) | Language, keyboard and time zone (system, desktop and Game Mode), also from boot | yes | reboot |
 | [`usbdisk`](#usbdisk) | USB boot drive without UAS (`usb-storage.quirks`) and without KDE SMART queries | yes | reboot |
 | [`controller`](#controller) | Reloads Bluetooth if it boots without an adapter (original PS5) and keeps Steam's Bluetooth enabled | yes | no |
+| [`mouse`](#mouse) | Faster mouse in Game Mode (gamescope multiplier) | **no** (your choice) | no |
 | [`splash`](#splash) | Boot without the loading screen (the logo), which once left it hung | yes | reboot |
 | [`kernelmsg`](#kernelmsg) | Fewer kernel messages on the text screen (the "Salina poller" flood) | yes | no |
 | [`warmreboot`](#warmreboot) | Warm reboot (without going through the loader), and `ps5-hdmi-kick` to recover the picture if it comes up black | **no** (experimental) | no |
@@ -370,6 +371,20 @@ journalctl --user -b -u ps5-steam-bt          # "switched on" if it had to enabl
 
 **UNDO:** `systemctl --user disable ps5-steam-bt`, and delete those two files. If you want Bluetooth off
 in Steam, say no to this part: otherwise it is turned on again at the next boot.
+
+#### `mouse`
+
+**WHAT IT DOES:** writes `~/.config/environment.d/91-ps5-bazzite-toolbox-mouse.conf` with
+`GAMESCOPE_BIN="/usr/bin/gamescope --mouse-sensitivity N"`: Game Mode starts gamescope multiplying mouse movement by N
+(you pick it when applying; 1 = normal and removes the file). It takes effect the next time you enter Game Mode
+(switch to the desktop and back).
+**WHY:** Game Mode doesn't use the desktop's pointer speed or acceleration; with a mouse or a wireless keyboard's
+touchpad the cursor barely moves on a 4K TV. gamescope only takes a multiplier (no acceleration), and the session has
+no variable for extra options, but it starts whatever `GAMESCOPE_BIN` says. On the desktop, speed and acceleration are
+set in System Settings → Mouse & Touchpad.
+
+**UNDO:** `rm ~/.config/environment.d/91-ps5-bazzite-toolbox-mouse.conf` (or apply the block again with `1`) and enter
+Game Mode again.
 
 #### `splash`
 
@@ -705,6 +720,9 @@ copiarNas nas:games/X                 # from the NAS to the current folder
 copiarNas ~/Downloads/X nas:games     # from the PS5 to the NAS
 copiarNas -e                          # running and recent copies; follows the running one
 copiarNas --parar                     # stops the running copies
+copiarNas --apagar nas:games/X ~/Games # copies and powers the console off when done
+copiarNas --apagar                    # powers off when the copies already running end
+copiarNas --no-apagar                 # cancels that power-off
 ```
 
 It measures what has to be copied, checks the free space at the destination and asks (`-s`: don't ask). Then
@@ -1330,6 +1348,7 @@ stays there so you can retry.
 | `/efi/cmdline.txt` | `usbdisk` (`usbquirk`), `language` (`bootlang`), `vram`, `gpu40`, `splash`, `fans` (v2.8.1+) | `/efi/cmdline.txt.bak-<date>` before each change |
 | `/efi/vram.txt` | `vram` | `/efi/vram.txt.orig` (the first time) |
 | `~/.config/environment.d/90-ps5-bazzite-toolbox-keyboard.conf`, `~/.config/plasma-localerc` | `language` (`locale`) | `plasma-localerc.bak-<date>` |
+| `~/.config/environment.d/91-ps5-bazzite-toolbox-mouse.conf` | `mouse` | — |
 | `/etc/systemd/zram-generator.conf.d/90-ps5-bazzite-toolbox.conf` | `memory` (`zram`) | — |
 | `/var/swapfile` and two lines in `/etc/fstab` | `memory` (`swapdisco`) | — |
 | `/etc/sysctl.d/99-ps5-memoria-*.conf`, `/etc/systemd/system/user@.service.d/99-ps5-memoria-oomd.conf` | `memory` (`memoria`) | — |

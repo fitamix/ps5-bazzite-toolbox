@@ -197,6 +197,7 @@ detecta o lo pregunta.
 | [`language`](#language) | Idioma, teclado y zona horaria (sistema, escritorio y modo juego), también desde el arranque | sí | reiniciar |
 | [`usbdisk`](#usbdisk) | Disco USB de arranque sin UAS (`usb-storage.quirks`) y sin consultas SMART de KDE | sí | reiniciar |
 | [`controller`](#controller) | Recarga el Bluetooth si arranca sin adaptador (PS5 original) y mantiene activado el Bluetooth de Steam | sí | no |
+| [`mouse`](#mouse) | Ratón más rápido en el modo juego (multiplicador de gamescope) | **no** (a tu gusto) | no |
 | [`splash`](#splash) | Arranque sin la pantalla de carga (el logo), que una vez lo dejó colgado | sí | reiniciar |
 | [`kernelmsg`](#kernelmsg) | Menos mensajes del kernel en la pantalla de texto (la avalancha de «Salina poller») | sí | no |
 | [`warmreboot`](#warmreboot) | Reinicio en caliente (sin pasar por el cargador), y `ps5-hdmi-kick` para recuperar la imagen si sale en negro | **no** (experimental) | no |
@@ -370,6 +371,20 @@ journalctl --user -b -u ps5-steam-bt          # «switched on» si tuvo que acti
 
 **Deshacer:** `systemctl --user disable ps5-steam-bt`, y borrar esos dos ficheros. Si quieres el Bluetooth apagado
 en Steam, responde que no a esta parte: si no, se vuelve a activar en el siguiente arranque.
+
+#### `mouse`
+
+**Qué cambia:** escribe `~/.config/environment.d/91-ps5-bazzite-toolbox-mouse.conf` con
+`GAMESCOPE_BIN="/usr/bin/gamescope --mouse-sensitivity N"`: el modo juego arranca gamescope multiplicando el movimiento
+del ratón por N (lo eliges al aplicarlo; 1 = normal y quita el fichero). Cuenta la próxima vez que entres en el modo
+juego (pasa al escritorio y vuelve).
+**Por qué:** el modo juego no usa la velocidad ni la aceleración del ratón del escritorio; con un ratón o el touchpad de
+un teclado inalámbrico, el cursor apenas avanza en una tele 4K. gamescope solo admite un multiplicador (sin
+aceleración), y la sesión no tiene una variable para añadirle opciones, pero arranca lo que diga `GAMESCOPE_BIN`.
+En el escritorio, la velocidad y la aceleración se cambian en Preferencias → Ratón y touchpad.
+
+**Deshacer:** `rm ~/.config/environment.d/91-ps5-bazzite-toolbox-mouse.conf` (o aplica el bloque otra vez con `1`) y
+vuelve a entrar en el modo juego.
 
 #### `splash`
 
@@ -707,6 +722,9 @@ copiarNas nas:juegos/X                  # del NAS a la carpeta actual
 copiarNas ~/Descargas/X nas:juegos      # de la PS5 al NAS
 copiarNas -e                            # las copias en marcha y las últimas; sigue la que está en marcha
 copiarNas --parar                       # para las copias en marcha
+copiarNas --apagar nas:juegos/X ~/Games # copia y apaga la consola al terminar
+copiarNas --apagar                      # apaga al terminar las copias que ya están en marcha
+copiarNas --no-apagar                   # anula ese apagado
 ```
 
 Mide lo que hay que copiar, mira el espacio libre en el destino y pregunta (`-s`: sin preguntar). Después `rsync`
@@ -1328,6 +1346,7 @@ queda ahí para repetir.
 | `/efi/cmdline.txt` | `usbdisk` (`usbquirk`), `language` (`bootlang`), `vram`, `gpu40`, `splash`, `fans` (v2.8.1+) | `/efi/cmdline.txt.bak-<fecha>` antes de cada cambio |
 | `/efi/vram.txt` | `vram` | `/efi/vram.txt.orig` (la primera vez) |
 | `~/.config/environment.d/90-ps5-bazzite-toolbox-keyboard.conf`, `~/.config/plasma-localerc` | `language` (`locale`) | `plasma-localerc.bak-<fecha>` |
+| `~/.config/environment.d/91-ps5-bazzite-toolbox-mouse.conf` | `mouse` | — |
 | `/etc/systemd/zram-generator.conf.d/90-ps5-bazzite-toolbox.conf` | `memory` (`zram`) | — |
 | `/var/swapfile` y dos líneas en `/etc/fstab` | `memory` (`swapdisco`) | — |
 | `/etc/sysctl.d/99-ps5-memoria-*.conf`, `/etc/systemd/system/user@.service.d/99-ps5-memoria-oomd.conf` | `memory` (`memoria`) | — |
