@@ -5,6 +5,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Numeració
 
 ## [Sin publicar]
 
+## [1.20.1] - 2026-12-18
+
 ### Arreglado
 
 - **Parte `memoria`: elegir «ninguno» no se guardaba.** Una lista vacía se cambiaba por la de por defecto al arrancar, así
@@ -666,7 +668,8 @@ Primera versión publicada.
 - Quien usaba la versión sin publicar (`ps5-toolbox.sh`): las respuestas de `~/.config/ps5-bazzite-postinstall.conf`
   pasan solas a `~/.config/ps5-bazzite-toolbox.conf`; los atajos se rehacen con el bloque `atajos`.
 
-[Sin publicar]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.20.0...HEAD
+[Sin publicar]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.20.1...HEAD
+[1.20.1]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.20.0...v1.20.1
 [1.20.0]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.19.0...v1.20.0
 [1.19.0]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.18.1...v1.19.0
 [1.18.1]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.18.0...v1.18.1
