@@ -745,7 +745,7 @@ MEM_SWAP_CONF=/etc/sysctl.d/99-ps5-memoria-swappiness.conf
 MEM_COMP_CONF=/etc/sysctl.d/99-ps5-memoria-compaction.conf
 MEM_WMARK_CONF=/etc/sysctl.d/99-ps5-memoria-watermark.conf
 MEM_OOMD_CONF=/etc/systemd/system/user@.service.d/99-ps5-memoria-oomd.conf
-MEMORIA_ITEMS=${MEMORIA_ITEMS:-swappiness compaction watermark oomd}
+MEMORIA_ITEMS=${MEMORIA_ITEMS-swappiness compaction watermark oomd}   # "-", not ":-": a saved empty list means "none"
 mem_conf() {                             # mem_conf item -> its file, sysctl key and value
     case $1 in
         swappiness) echo "$MEM_SWAP_CONF vm.swappiness 10" ;;

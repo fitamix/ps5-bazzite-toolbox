@@ -5,6 +5,11 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Numeració
 
 ## [Sin publicar]
 
+### Arreglado
+
+- **Parte `memoria`: elegir «ninguno» no se guardaba.** Una lista vacía se cambiaba por la de por defecto al arrancar, así
+  que el bloque `memory` seguía saliendo pendiente y la opción 51 volvía a proponer los cuatro ajustes.
+
 ## [1.20.0] - 2026-12-18
 
 ### Añadido
