@@ -103,7 +103,7 @@ lo hay, un comando del sistema que hace lo mismo.
 | 32 | `copias` | Copias con el NAS (copiarNas): ver las de ahora y las últimas, pararlas | `copiarNas -e`, `copiarNas --parar` | — |
 | 33 | `espacio` | Lo que ocupa cada carpeta (también el comando `espacio` y el botón derecho de Dolphin) | `--space [carpeta]` | `du -bsh -- */ .[!.]*/ \| sort -h` |
 | **Diagnóstico** (solo mira) | | | | |
-| 41 | `monitor` | Vigilar CPU, GPU, VRAM, RAM, swap, temperatura y qué gasta más | `--mem` | — (lee `/sys/class/drm/card*/device/mem_info_*`, `/proc/meminfo`, `sensors`…) |
+| 41 | `monitor` | Vigilar CPU, GPU, VRAM, RAM, swap, temperatura y qué gasta más | `--mem` | — (lee `/sys/class/drm/card*/device/mem_info_*`, `/proc/meminfo`, la temperatura del chip de `k10temp`/`amdgpu`…) |
 | 42 | `anterior` | Lo mismo con el arranque anterior (tras un cuelgue o un apagado forzado) | `--check --boot -1` | `journalctl -k -b -1` |
 | 43 | `revision` | Revisión completa de este arranque y guarda el informe | `--check` | `journalctl -k -b 0` y `journalctl -b 0` (la caja además los interpreta) |
 | 44 | `kernel` | Vigilar el kernel en directo (Ctrl+C vuelve) | `--watch` | `sudo journalctl -k -f -n 0` |
@@ -198,14 +198,14 @@ detecta o lo pregunta.
 | [`usbdisk`](#usbdisk) | Disco USB de arranque sin UAS (`usb-storage.quirks`) y sin consultas SMART de KDE | sí | reiniciar |
 | [`controller`](#controller) | Recarga el Bluetooth si arranca sin adaptador (PS5 original) y mantiene activado el Bluetooth de Steam | sí | no |
 | [`mouse`](#mouse) | Ratón más rápido en el modo juego (multiplicador de gamescope) | **no** (a tu gusto) | no |
-| [`splash`](#splash) | Arranque sin la pantalla de carga (el logo), que una vez lo dejó colgado | sí | reiniciar |
-| [`kernelmsg`](#kernelmsg) | Menos mensajes del kernel en la pantalla de texto (la avalancha de «Salina poller») | sí | no |
+| [`splash`](#splash) | Arranque sin la pantalla de carga (el logo), que una vez lo dejó colgado | sí (**no** en v3.4+: la imagen arregló su pantalla de carga) | reiniciar |
+| [`kernelmsg`](#kernelmsg) | Menos mensajes del kernel en la pantalla de texto (la avalancha de «Salina poller») | sí (no aplica en v3.5+) | no |
 | [`warmreboot`](#warmreboot) | Reinicio en caliente (sin pasar por el cargador), y `ps5-hdmi-kick` para recuperar la imagen si sale en negro | **no** (experimental) | no |
 | **Rendimiento** (`performance`) | | | |
-| [`vram`](#vram) | Memoria reservada para la gráfica y GTT de 12 GB (la gráfica puede tomar RAM prestada) | sí | apagar |
+| [`vram`](#vram) | Memoria reservada para la gráfica y GTT de 12 GB (la gráfica puede tomar RAM prestada) | sí (**no** en v3.2+: la imagen pone las dos) | apagar |
 | [`gpu40`](#gpu40) | Las 40 unidades de cálculo de la GPU en vez de 36 | **no** (pruébalo tú) | apagar |
-| [`memory`](#memory) | Swap comprimida (zram) del tamaño de toda la RAM con `lz4`; swap en el disco detrás de ella; ajustes de memoria para emuladores pesados | zram sí; el resto **no** | reiniciar (zram) |
-| [`fans`](#fans) | Control del ventilador y temperatura objetivo | sí | no |
+| [`memory`](#memory) | Swap comprimida (zram) del tamaño de toda la RAM con `lz4`; swap en el disco detrás de ella; ajustes de memoria para emuladores pesados | zram sí (también en v3.2+); el resto **no** | reiniciar (zram) |
+| [`fans`](#fans) | Control del ventilador y temperatura objetivo | sí (**no** con Oberon: solo queda el objetivo) | no |
 | **NAS** (`nas`) | | | |
 | [`nas`](#nas) | Con un NAS: monta la carpeta por SMB y enlaza las ROMs de EmuDeck/ES-DE; comando `copiarNas`; BIOS e imágenes de ES-DE desde el NAS | sí, si ya diste sus datos (BIOS e imágenes, no) | no |
 | **Juegos y emuladores** (`games`) | | | |
@@ -281,14 +281,19 @@ sudo cp /efi/cmdline.txt /efi/cmdline.txt.bak-$(date +%Y%m%d-%H%M%S)
 sudo sed -i 's/$/ locale.LANG=es_ES.UTF-8 vconsole.keymap=es/' /efi/cmdline.txt     # una sola línea; mira antes que no los tenga ya
 ```
 
-**Deshacer:** `sudo cp /efi/cmdline.txt.bak-<fecha> /efi/cmdline.txt`. Cuenta tras reiniciar.
+**Deshacer:** quita `locale.LANG=…` y `vconsole.keymap=…` de `/efi/cmdline.txt` a mano (`sudo nano /efi/cmdline.txt`;
+en imágenes bootc, después `sudo ps5-bootc-sync`). Cuenta tras reiniciar.
+Las copias `cmdline.txt.bak-<fecha>` son solo de referencia: **no copies ninguna encima de `cmdline.txt`**. En las
+imágenes bootc `cmdline.txt` lleva `ostree=/ostree/boot.N/<suma>`, y una copia antigua puede apuntar a un despliegue
+que ya no existe (la consola no arrancaría).
 
 #### `usbdisk`
 
-Cuidados del disco USB del que arranca la consola. Tiene dos partes:
+Cuidados del disco USB del que arranca la consola. Tiene tres partes:
 
 - `usbquirk` — Disco USB sin UAS
 - `disk` — Sin consultas SMART de KDE
+- `usbawake` — Disco USB de arranque siempre despierto
 
 ##### Disco USB sin UAS (`usbquirk`)
 
@@ -304,7 +309,9 @@ lsusb                                          # el VID:PID de tu disco, p. ej. 
 sudo sed -i 's/$/ usb-storage.quirks=21c4:0003:u/' /efi/cmdline.txt     # una sola línea; cambia el VID:PID por el tuyo
 ```
 
-**Deshacer:** `sudo cp /efi/cmdline.txt.bak-<fecha> /efi/cmdline.txt`. Cuenta tras reiniciar.
+**Deshacer:** quita `usb-storage.quirks=…` de `/efi/cmdline.txt` a mano (`sudo nano /efi/cmdline.txt`; en imágenes
+bootc, después `sudo ps5-bootc-sync`). Cuenta tras reiniciar. Las copias `.bak-*` son solo de referencia (ver
+[`bootlang`](#cmdline)).
 
 ##### Sin consultas SMART de KDE (`disk`)
 
@@ -325,6 +332,28 @@ kwriteconfig6 --file kded6rc --group Module-smart --key autoload false
 
 **Deshacer:** `sudo rm /etc/polkit-1/rules.d/50-ps5-no-kde-smart.rules; sudo systemctl restart polkit; sudo systemctl enable --now smartd`.
 
+##### Disco USB de arranque siempre despierto (`usbawake`)
+
+**Qué cambia:** una regla de udev, `/etc/udev/rules.d/99-zz-ps5-bazzite-toolbox-usb-awake.rules`, que pone
+`power/control=on` en el dispositivo USB del que arranca la consola y en su disco. Lo aplica también en el momento,
+sin reiniciar. Los demás dispositivos USB siguen con el ahorro de energía de la imagen. No aplica si no arrancas desde
+USB, ni en imágenes que no duermen los discos USB (anteriores a la v3.5.11).
+**Por qué:** desde la imagen v3.5.11, `99-ps5-usb-power.rules` deja dormir los discos USB (`usb-storage`) tras 2 s sin
+uso. Con el sistema en ese disco, cada despertar puede dar un tirón. `xhci_pci.ps5_ariel_lpm=0` no lo evita: solo
+apaga los estados U1/U2 del enlace.
+
+```sh
+lsusb                                          # el VID:PID de tu disco, p. ej. 21c4:0003
+printf '%s\n' \
+  'ACTION=="add|bind|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="21c4", ATTR{idProduct}=="0003", TEST=="power/control", ATTR{power/control}="on"' \
+  'ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*", ATTRS{idVendor}=="21c4", ATTRS{idProduct}=="0003", TEST=="device/power/control", ATTR{device/power/control}="on"' |
+  sudo tee /etc/udev/rules.d/99-zz-ps5-bazzite-toolbox-usb-awake.rules
+sudo restorecon /etc/udev/rules.d/99-zz-ps5-bazzite-toolbox-usb-awake.rules
+sudo udevadm control --reload                  # cuenta en el siguiente arranque; para ahora: echo on | sudo tee .../power/control
+```
+
+**Deshacer:** `sudo rm /etc/udev/rules.d/99-zz-ps5-bazzite-toolbox-usb-awake.rules` y reiniciar.
+
 #### `controller`
 
 Que el Bluetooth y el mando funcionen siempre. Tiene dos partes:
@@ -339,7 +368,9 @@ Que el Bluetooth y el mando funcionen siempre. Tiene dos partes:
 **Qué cambia:** instala `ps5-bt-guard`, un servicio que al arrancar y al despertar comprueba que el Bluetooth tiene
 adaptador y, si no, recarga el driver `btusb` (hasta 2 veces). Solo en consolas con el chip IW620 (PS5 original).
 **Por qué:** el IW620 a veces no responde a su primer reinicio y el Bluetooth arranca sin adaptador
-(«No default controller available»); el `ps5-bt-revive` de la imagen no reconoce ese error.
+(«No default controller available»); el `ps5-bt-revive` de la imagen no reconoce ese error. **No aplica** cuando el
+`ps5-bt-revive` de la imagen ya trata la falta de `hci0` como cuelgue y recarga `btusb` (imágenes recientes), salvo que
+ya tuvieras instalado `ps5-bt-guard` (entonces se sigue mostrando, para quitarlo).
 **A mano:** `/usr/local/sbin/ps5-bt-guard` y `/etc/systemd/system/ps5-bt-guard.service` (función `apply_bt` del
 script); lo que hace equivale a:
 
@@ -394,6 +425,9 @@ vuelve a entrar en el modo juego.
 `/efi/cmdline.txt`, con copia previa. Solo pone el logo de Bazzite; sin ella se ve el texto del arranque.
 **Por qué:** una vez dejó un arranque del Lexar parado 3 minutos (`plymouth-read-write.service`) hasta pulsar
 `Ctrl+Alt+F3`, y no aporta nada.
+**En la imagen v3.4 o posterior no se recomienda** (no por defecto): la imagen arregló su pantalla de carga
+(`plymouth.ignore-serial-consoles` en v3.4.7 y el tema `spinner` en v3.4.8). Sigue disponible si prefieres ver el
+texto del arranque.
 
 **Lo que no toca, aunque retrase el arranque:**
 
@@ -411,7 +445,9 @@ sudo cp /efi/cmdline.txt /efi/cmdline.txt.bak && sudo sed -i 's/$/ plymouth.enab
 systemd-analyze; systemd-analyze blame | head     # después de reiniciar: cuánto tarda y qué
 ```
 
-**Deshacer:** quita `plymouth.enable=0 rd.plymouth=0` de `/efi/cmdline.txt` (o copia un `.bak-*` encima).
+**Deshacer:** quita `plymouth.enable=0 rd.plymouth=0` de `/efi/cmdline.txt` a mano (`sudo nano /efi/cmdline.txt`; en
+imágenes bootc, después `sudo ps5-bootc-sync`). Las copias `.bak-*` son solo de referencia (ver
+[`bootlang`](#cmdline)).
 
 #### `kernelmsg`
 
@@ -423,6 +459,9 @@ con `sudo sysctl -w kernel.printk="4 4 1 7"`.
 con un DualSense conectado por Bluetooth. Con el nivel de consola en 7 llenan la consola de texto que ves cuando
 gamescope pierde la pantalla. Los mensajes siguen en el diario (`journalctl -k`); solo sale menos por pantalla.
 Hecho cuando el fichero tiene ese valor y `/proc/sys/kernel/printk` empieza por 4.
+**No aplica en la imagen v3.5 o posterior:** ahí el mensaje es `pr_debug` (no sale) y `quiet` deja el nivel de consola
+en 4, salvo que ya lo tuvieras aplicado (entonces se sigue mostrando, para quitarlo). El diagnóstico solo cuenta los
+mensajes «Salina poller» en imágenes anteriores.
 
 **Deshacer:** `sudo rm /etc/sysctl.d/20-consola-silenciosa.conf` y reinicia.
 
@@ -470,12 +509,20 @@ journalctl -b -u ps5-hdmi-kick                 # lo que hizo en este arranque
   imagen lo desaconseja. Lo que se reserva para la gráfica deja de estar disponible como RAM.
 - **La GTT**, cuánta RAM normal puede prestarle Linux a la gráfica cuando la VRAM se llena. Después de elegir la VRAM
   pregunta (sí por defecto) si añadir `ttm.pages_limit=3145728 ttm.page_pool_size=3145728` a `/efi/cmdline.txt`, con copia
-  previa (`cmdline.txt.bak-<fecha>`). Son 12 GB: la gráfica puede tomar prestada RAM hasta ese límite; sin ello, el límite
+  previa (`cmdline.txt.bak-<fecha>`). Son 12 GB: la gráfica puede tomar prestada RAM hasta ese límite; sin ello, el
+límite
   del kernel es la mitad de la RAM. **No reserva nada**: solo usa la RAM que el juego necesita. La respuesta se guarda
   como `VRAM_GTT=on|off`; el bloque cuenta como aplicado solo con los parámetros `ttm`, salvo que hayas dicho que no.
 
-**Por qué:** con 512 MB, los juegos DX12/UE5 se caen con *Not enough memory*. Desde la imagen v3.0.2, el modo juego se
-guarda 512 MiB de VRAM para su propia imagen (`/etc/ps5-bazzite-deck/vram-floor`), así que un juego que llena la VRAM ya
+**En la imagen v3.2 o posterior las dos cosas las pone la imagen** y el bloque **no se recomienda** (no por defecto):
+`ps5-first-boot` pone 2 GB de VRAM una vez por instalación (marcas en `/var/lib/ps5-bazzite-deck/`) y las opciones del
+kernel de la imagen dan una GTT de 10 GB (`ttm.pages_limit=2621440`). Ahí recomienda los 2 GB de la imagen, no pide
+confirmación por debajo de 4 GB, da por buena la GTT de la imagen y, si pides 12 GB (no por defecto), solo escribe
+`ttm.pages_limit=3145728`, nunca `ttm.page_pool_size`: `ps5-kargs-restore` y `ps5-bootc-sync` respetan tu valor en vez
+del de la imagen.
+
+**Por qué (imágenes anteriores a la v3.2):** con 512 MB, los juegos DX12/UE5 se caen con *Not enough memory*. Desde la
+imagen v3.0.2, el modo juego se guarda 512 MiB de VRAM para su propia imagen, así que un juego que llena la VRAM ya
 no lo tira (*Failed to pin framebuffer*). Por eso **4 GB de VRAM + 12 GB de GTT** bastan para juegos de PC pesados y dejan
 mucha más RAM a los emuladores que 6 GB. Medido: un juego de PC pesado de Unreal Engine, 40 minutos con la VRAM llena y
 hasta 1,4 GB desbordados a la GTT, sin cierres; un emulador de Switch 2 aguantó más de 2 h antes de los tirones de
@@ -490,7 +537,9 @@ grep -q ttm.pages_limit /efi/cmdline.txt || sudo sed -i -E 's/[[:space:]]*$/ ttm
 ```
 
 **Deshacer:** `sudo cp /efi/vram.txt.orig /efi/vram.txt` y quita `ttm.pages_limit=…` y `ttm.page_pool_size=…` de
-`/efi/cmdline.txt` (o copia encima un `cmdline.txt.bak-*`). Cuenta solo tras **apagar** y arrancar con el cargador.
+`/efi/cmdline.txt` a mano; en v3.2+ vuelve a poner en su lugar el `ttm.pages_limit=2621440` de la imagen (en bootc,
+después `sudo ps5-bootc-sync`). Las copias `.bak-*` son solo de referencia (ver [`bootlang`](#cmdline)). Cuenta solo
+tras **apagar** y arrancar con el cargador.
 
 #### `gpu40`
 
@@ -509,7 +558,8 @@ sudo sed -i -E 's/ *amdgpu\.ps5_cu_unlock=[0-9]+//' /efi/cmdline.txt            
 sudo dmesg | grep active_cu_number                                                # tras arrancar: 40 o 36
 ```
 
-**Deshacer:** opción 52 → `gpu40` y elegir 36. Cuenta solo tras **apagar** y arrancar con el cargador.
+**Deshacer:** opción 52 → `gpu40` y elegir 36 (o quita `amdgpu.ps5_cu_unlock=3` de `/efi/cmdline.txt` a mano; en
+imágenes bootc, después `sudo ps5-bootc-sync`). Cuenta solo tras **apagar** y arrancar con el cargador.
 
 #### `memory`
 
@@ -529,6 +579,14 @@ Cómo se reparte y se aguanta la RAM cuando un juego o un emulador la llena. Tie
 
 Va en un fichero aparte (`/etc/systemd/zram-generator.conf.d/90-ps5-bazzite-toolbox.conf`), sin tocar el de Bazzite.
 Cuenta tras reiniciar, también con el reinicio en caliente: la zram se crea en cada arranque.
+
+**En la imagen v3.2 o posterior también se recomienda.** La imagen trae su propio diseño de memoria: la zram de
+Bazzite (la mitad de la RAM, `zstd`) con un fichero de swap de 10 GB por debajo (`/var/swap/swapfile`, `ps5-swapfile`),
+que convierte un cierre por falta de memoria en lentitud. Medido en una PS5 original (v3.5.12, arranque por USB) con un
+emulador pesado: la zram de la mitad se llenó a los 20-25 min y desbordó al fichero del disco USB (tirones de hasta
+1,4 s); con `zram-size = ram` y `lz4`, 84 min sin tocar el disco
+([VivaLaVent #214](https://github.com/VivaLaVent/ps5-bazzite-deck/issues/214)). El fichero de la imagen se queda debajo
+como reserva; para apagarlo: `sudo touch /etc/ps5-bazzite-deck/swap-off`.
 
 **Por qué el tamaño:** los juegos grandes la llenan y, sin swap libre, el sistema los cierra. La zram no reserva nada:
 solo gasta RAM con lo que de verdad guarda.
@@ -582,10 +640,18 @@ pide más de 14 GB: sin ella se cerraba a los 9 minutos; con ella siguió, y el 
 el sistema unos segundos. Por eso no se aplica por defecto: úsalo si se te cierran juegos por memoria, y quítalo si
 notas el ratón congelado. El monitor ([opción 41](#diagnóstico) y [web](#monitorweb)) dice cuánto se usó del disco.
 **Pregunta:** tamaño en GB (8, 16, 24 o 32; 16 recomendado; 0 = quitarla). Comprueba que queden 20 GB libres más.
+**SELinux:** un fichero creado con `dd` no lleva la etiqueta `swapfile_t` y, con SELinux activo, puede que la swap no se
+active al arrancar. El bloque se la pone (`chcon -t swapfile_t`, como hace el `ps5-swapfile` de la imagen con la suya),
+también a una swap creada por una versión anterior de la caja, y solo la da por aplicada con la etiqueta.
+**No aplica en la imagen v3.2 o posterior**, salvo que ya la tuvieras aplicada (entonces se sigue mostrando, para
+quitarla): la imagen tiene su propio fichero de swap de 10 GB (`/var/swap/swapfile`) por debajo de la zram;
+`sudo touch /etc/ps5-bazzite-deck/swap-off` lo apaga.
 
 ```sh
 sudo dd if=/dev/zero of=/var/swapfile bs=1M count=16384 status=progress   # en btrfs: sudo btrfs filesystem mkswapfile --size 16g /var/swapfile
-sudo chmod 600 /var/swapfile && sudo mkswap /var/swapfile && sudo swapon -p 10 /var/swapfile
+sudo chmod 600 /var/swapfile && sudo mkswap /var/swapfile
+sudo chcon -t swapfile_t /var/swapfile                 # SELinux
+sudo swapon -p 10 /var/swapfile
 printf '# ps5-bazzite-toolbox (bloque swapdisco)\n/var/swapfile none swap defaults,pri=10,nofail 0 0\n' | sudo tee -a /etc/fstab
 ```
 
@@ -612,7 +678,9 @@ son las dos partes de arriba, y nada del overclock ni de la reserva de memoria d
 **Por qué en pruebas:** en una PS5 original con 4 GB de VRAM y los cuatro ajustes puestos, un emulador de Switch 2
 aguantó más de 2 h sin tirones de memoria y la presión no pasó del 7 %. Antes (VRAM 6 GB, ~8,7 GB de RAM para Linux,
 lichii-bc250 v21) la carga de zona más grande tuvo la presión al 3,5 % como mucho y 8 GB en la swap. Aún no se ha comparado
-con los valores de Bazzite en la misma partida. Por eso no se aplica por defecto.
+con los valores de Bazzite en la misma partida. Por eso no se aplica por defecto. En la imagen v3.2 o posterior la
+imagen tiene su propio diseño de memoria (2 GB de VRAM, GTT de 10 GB, zram y su fichero de swap): esto es una
+alternativa que tampoco se ha comparado con él.
 
 ```sh
 printf 'vm.swappiness = 10\n' | sudo tee /etc/sysctl.d/99-ps5-memoria-swappiness.conf
@@ -665,10 +733,18 @@ sudo sed -i 's/$/ ps5_fan.target=75/' /efi/cmdline.txt     # y reinicia
 cat /sys/module/ps5_fan/parameters/target                   # el objetivo en uso
 ```
 
-**Pregunta:** perf o tools (si la imagen trae `ps5-perf`), y la temperatura objetivo (60–85 °C hasta v2.7.x; 60–91 en
-v2.8.1+).
+**Con Oberon** (v3.4.10+, PS5 original y Slim; se detecta por `/sys/module/mp1/parameters/oberon_supported` = `Y` o por
+`ps5-perf status` con `governors: oberon`): el gobernador de la imagen da las frecuencias al firmware de la PS5 cuando
+hay carga y `ps5-perf` ya no tiene encendido/apagado, así que los modos perf y tools no aplican y el bloque **no se
+recomienda** (no por defecto). El modo tools no se ofrece nunca: `ps5boost` pone CPU/GPU al máximo y pelea con Oberon y
+con el ahorro de reloj de la GPU; si `ps5fan`/`ps5boost` estaban activados, el bloque queda pendiente y los desactiva.
+Solo queda el objetivo del ventilador (`ps5_fan.target=`), mientras la imagen lo tenga (la v3.5.12 lo tiene).
+
+**Pregunta:** perf o tools (si la imagen trae `ps5-perf` y no hay Oberon), y la temperatura objetivo (60–85 °C hasta
+v2.7.x; 60–91 en v2.8.1+).
 **Deshacer:** perf → `ps5-perf off`; tools → `sudo systemctl disable --now ps5fan ps5boost`; objetivo → vacío en el
-bloque (vuelve a los 80 °C de fábrica; en v2.8.1+ quita `ps5_fan.target=` de `cmdline.txt`).
+bloque (vuelve a los 80 °C de fábrica; en v2.8.1+ quita `ps5_fan.target=` de `cmdline.txt`; a mano, quítalo tú y en
+bootc ejecuta `sudo ps5-bootc-sync`). Las copias `.bak-*` son solo de referencia (ver [`bootlang`](#cmdline)).
 
 ### NAS (`nas`)
 
@@ -1343,7 +1419,7 @@ queda ahí para repetir.
 
 | Fichero o carpeta | Bloque (parte) | Copia de seguridad |
 |---|---|---|
-| `/efi/cmdline.txt` | `usbdisk` (`usbquirk`), `language` (`bootlang`), `vram`, `gpu40`, `splash`, `fans` (v2.8.1+) | `/efi/cmdline.txt.bak-<fecha>` antes de cada cambio |
+| `/efi/cmdline.txt` | `usbdisk` (`usbquirk`), `language` (`bootlang`), `vram`, `gpu40`, `splash`, `fans` (v2.8.1+) | `/efi/cmdline.txt.bak-<fecha>` antes de cada cambio, **solo de referencia**: para deshacer, quita la opción a mano (en bootc, después `sudo ps5-bootc-sync`); una copia antigua puede llevar un `ostree=` que ya no existe |
 | `/efi/vram.txt` | `vram` | `/efi/vram.txt.orig` (la primera vez) |
 | `~/.config/environment.d/90-ps5-bazzite-toolbox-keyboard.conf`, `~/.config/plasma-localerc` | `language` (`locale`) | `plasma-localerc.bak-<fecha>` |
 | `~/.config/environment.d/91-ps5-bazzite-toolbox-mouse.conf` | `mouse` | — |
@@ -1355,6 +1431,7 @@ queda ahí para repetir.
 | `/usr/local/sbin/ps5-bt-guard`, `/etc/systemd/system/ps5-bt-guard.service` | `controller` (`bt`) | — |
 | `~/.local/share/ps5-bazzite-toolbox/steam-bt-on.sh`, `~/.config/systemd/user/ps5-steam-bt.service`; cambia `"Enabled"` de `"Bluetooth"` en `~/.local/share/Steam/config/config.vdf` | `controller` (`steambt`) | — |
 | `/etc/polkit-1/rules.d/50-ps5-no-kde-smart.rules`, `~/.config/kded6rc` | `usbdisk` (`disk`) | — |
+| `/etc/udev/rules.d/99-zz-ps5-bazzite-toolbox-usb-awake.rules` | `usbdisk` (`usbawake`) | — |
 | `~/.config/ktrashrc` (`UseSizeLimit` de tu papelera) | `trash` | `ktrashrc.bak-<fecha>` |
 | `/etc/sysctl.d/20-consola-silenciosa.conf` | `kernelmsg` | `sudo rm` |
 | `/etc/firewalld/zones/<zona>.xml` (la zona sin los servicios cuyo módulo falta) | `firewall` | — |

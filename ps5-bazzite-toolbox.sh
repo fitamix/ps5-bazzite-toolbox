@@ -48,7 +48,7 @@
 #   nas: nas · games: emulators portproton unifideck · desktop: trash firewall browsers space monitorweb
 set -uo pipefail
 
-TOOLBOX_VERSION=1.19.0                   # bump on every release (see CHANGELOG.md and release.sh)
+TOOLBOX_VERSION=1.20.0                   # bump on every release (see CHANGELOG.md and release.sh)
 TOOLBOX_REPO=fitamix/ps5-bazzite-toolbox
 TOOLBOX_BIN=$HOME/.local/bin/ps5-bazzite-toolbox                      # where --install puts it
 TOOLBOX_DESKTOP=$HOME/.local/share/applications/ps5-bazzite-toolbox.desktop
@@ -107,8 +107,9 @@ if [ -t 1 ]; then G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' B=$'\e[1m' N=$'\e[0m'; els
 VERSION=$(awk 'NR == 1 { sub(/^v/, "", $1); print $1 }' /etc/ps5-bazzite-deck-version 2>/dev/null)
 # A bootc install (from v2.5: the whole system is one image; bootc updates it and keeps the previous one) writes
 # "<build> (bootc, ps5-bazzite-deck vX.Y)" there: its version is the deck= of the image's own VERSION file.
+# Later bootc images (seen on v3.5.12) don't have /etc/ps5-bazzite-deck-version at all: the same file is the source.
 IS_BOOTC=0; [ -e /run/ostree-booted ] && IS_BOOTC=1
-if [ $IS_BOOTC = 1 ]; then
+if [ $IS_BOOTC = 1 ] || [ -z "$VERSION" ]; then
     v=$(sed -n 's/^deck=v\{0,1\}\([0-9][0-9.]*\).*/\1/p' /usr/share/ps5-bazzite-bootc/VERSION 2>/dev/null); v=${v%.}
     [ -n "$v" ] && VERSION=$v
 fi
@@ -175,7 +176,7 @@ BLOCKS=$(for g in "${BLOCK_GROUPS[@]}"; do printf '%s ' "${g##*|}"; done); BLOCK
 block_parts() {
     case $1 in
         language) echo "locale bootlang" ;;
-        usbdisk) echo "usbquirk disk" ;;
+        usbdisk) echo "usbquirk disk usbawake" ;;
         controller) echo "bt steambt" ;;
         splash) echo arranque ;;
         kernelmsg) echo consola ;;
@@ -259,9 +260,25 @@ cmd_set() {                              # cmd_set key value -> key=value in cmd
     if sudo grep -qE "(^| )$1=" "$CMDLINE"; then sudo sed -i -E "s#(^| )$1=[^ ]*#\1$1=$2#" "$CMDLINE"
     else sudo sed -i -E "s#[[:space:]]*\$# $1=$2#" "$CMDLINE"; fi
 }
+# UNDO for options this toolbox put in cmdline.txt: take them out by hand. Never copy an old cmdline.txt.bak-* back
+# over it: on bootc images cmdline.txt carries ostree=/ostree/boot.N/<checksum>, and an old copy can point at a
+# deployment that no longer exists (the console then doesn't boot). The backups stay, but only as a reference.
+cmd_undo() {                             # cmd_undo "OPTIONS" ["extra Spanish" "extra English"] -> the UNDO lines
+    local sync_es='' sync_en=''
+    [ $IS_BOOTC = 1 ] && sync_es='; después, sudo ps5-bootc-sync' sync_en='; then sudo ps5-bootc-sync'
+    say "$(L "DESHACER: quita $1 de $CMDLINE a mano (sudo nano $CMDLINE)$sync_es.${2:+ $2}" "UNDO: remove $1 from $CMDLINE by hand (sudo nano $CMDLINE)$sync_en.${3:+ $3}")"
+    cmd_bak_note
+}
+cmd_bak_note() {
+    say "$(L "Las copias $CMDLINE.bak-* son solo de referencia: no las copies encima (llevan un ostree= que puede ya no existir)." "The $CMDLINE.bak-* copies are only a reference: don't copy them over it (they carry an ostree= that may no longer exist).")"
+}
 root_disk() {                            # the whole disk the system runs from, e.g. sda
-    local src; src=$(findmnt -no SOURCE / | sed 's/\[.*//')
-    lsblk -no PKNAME "$src" 2>/dev/null | head -1
+    # From image v3.5 on, / is composefs (an overlay, no block device): the disk behind it is /sysroot's (or /var's).
+    local m src
+    for m in / /sysroot /var; do
+        src=$(findmnt -no SOURCE "$m" 2>/dev/null | head -1 | sed 's/\[.*//')
+        case $src in /dev/*) lsblk -no PKNAME "$src" 2>/dev/null | head -1; return ;; esac
+    done
 }
 root_usb() {                             # "vid:pid driver" of the boot drive when it is on USB
     local d p; d=$(root_disk); [ -n "$d" ] || return 1
@@ -348,7 +365,7 @@ desc_bootlang() {
     section
     say "$(L "Idioma y teclado ya desde el arranque (locale.LANG y vconsole.keymap en $CMDLINE, con copia previa):" "Language and keyboard from boot on (locale.LANG and vconsole.keymap in $CMDLINE, backed up first):")"
     say "$(L "los mensajes y la consola de texto salen en tu idioma y con tu teclado, no solo el escritorio." "messages and the text console come out in your language and keyboard, not just the desktop.")"
-    say "$(L "DESHACER: copia un $CMDLINE.bak-* sobre $CMDLINE (con sudo). Cuenta a partir del siguiente arranque." "UNDO: copy a $CMDLINE.bak-* over $CMDLINE (with sudo). Takes effect from the next boot.")"
+    cmd_undo "locale.LANG= vconsole.keymap=" "Cuenta a partir del siguiente arranque." "Takes effect from the next boot."
 }
 check_bootlang() {
     sudo test -f "$CMDLINE" || return 2
@@ -365,7 +382,7 @@ desc_usbquirk() {
     say "$(L "Disco de arranque por USB: ${u%% *} (driver ${u#* }), $(usb_errors) errores USB en este arranque." "Boot drive over USB: ${u%% *} (driver ${u#* }), $(usb_errors) USB errors this boot.")"
     say "$(L "usb-storage.quirks=${u%% *}:LETRAS en $CMDLINE cambia cómo se le habla: u = sin UAS (algunos adaptadores" "usb-storage.quirks=${u%% *}:LETTERS in $CMDLINE changes how it is talked to: u = no UAS (some adapters")"
     say "$(L "USB-NVMe dan errores y resets con UAS), m = transferencias de 32 KB (solo si u no basta). Recomendado: ${q:-ninguno}." "USB-NVMe give errors and resets with UAS), m = 32 KB transfers (only if u is not enough). Recommended: ${q:-none}.")"
-    say "$(L "DESHACER: copia un $CMDLINE.bak-* sobre $CMDLINE (con sudo). Cuenta a partir del siguiente arranque." "UNDO: copy a $CMDLINE.bak-* over $CMDLINE (with sudo). Takes effect from the next boot.")"
+    cmd_undo "usb-storage.quirks=" "Cuenta a partir del siguiente arranque." "Takes effect from the next boot."
 }
 check_usbquirk() {
     sudo test -f "$CMDLINE" || return 2
@@ -390,16 +407,25 @@ apply_usbquirk() {
 # PS5, v3.0.2+ image (Game Mode keeps a 512 MiB VRAM floor for its own picture): 4 GB VRAM + 12 GB GTT ran a heavy
 # Unreal Engine PC game 40 min with VRAM full and up to 1.4 GB spilled to GTT, no "Failed to pin framebuffer" (on v3.0.1
 # the same game closed at 4 GB), and a Switch 2 emulator went >2 h before memory stutters vs ~35 min at 6 GB VRAM.
-VRAM_WANT=${VRAM_SIZE:-0x100000000}         # 4 GB unless you chose another amount
+# From image v3.2 the image owns both: ps5-first-boot sets 2 GB of VRAM once per install (markers vram-1g/vram-2g in
+# /var/lib/ps5-bazzite-deck) and its kernel options give a 10 GiB GTT (ttm.pages_limit=2621440, usr/lib/bootc/kargs.d);
+# ps5-kargs-restore and ps5-bootc-sync keep options from cmdline.txt, so a value chosen here wins over the image's.
+# There the block is off by default, needs no ttm.page_pool_size, and the 4 GB measurement above doesn't apply.
+img_owns_vram() { ver_ge 3.2; }
+if img_owns_vram; then VRAM_WANT=${VRAM_SIZE:-0x80000000}   # the image's 2 GB unless you chose another amount
+else VRAM_WANT=${VRAM_SIZE:-0x100000000}; fi                # 4 GB unless you chose another amount
 VRAM_MIN=$((512 << 20)) VRAM_MAX=$((8 << 30)) VRAM_STEP=$((256 << 20)) VRAM_SAFE=$((4 << 30))
 LINUX_TOTAL_MB=14950                     # RAM Linux sees with no VRAM carved out (14.4 GB at 512 MB, 10.9 at 4 GB)
 GTT_PAGES=3145728                        # 12 GB in 4 KB pages: the GPU may borrow up to that much normal RAM
 vram_gb() { awk -v v="$(( $1 ))" 'BEGIN { printf "%g GB", v / 2^30 }'; }
 vram_left() { awk -v v="$(( $1 ))" -v t="$LINUX_TOTAL_MB" 'BEGIN { printf "~%.1f GB", (t - v / 2^20) / 1024 }'; }
 vram_cur() { sudo cat "$VRAMTXT" 2>/dev/null | tr -d '[:space:]'; }
-gtt_set() { cmd_has "ttm.pages_limit=$GTT_PAGES" && cmd_has "ttm.page_pool_size=$GTT_PAGES"; }   # at the next boot
+gtt_set() {                              # the 12 GB GTT is asked for at the next boot
+    cmd_has "ttm.pages_limit=$GTT_PAGES" || return 1
+    img_owns_vram || cmd_has "ttm.page_pool_size=$GTT_PAGES"
+}
+gtt_image() { grep -q 'ttm\.pages_limit=' /proc/cmdline; }   # v3.2+: the image's own GTT is in this boot's options
 gtt_now() { awk '{ printf "%.1f GB", $1 / 2^30 }' "$(gpu_dev)/mem_info_gtt_total" 2>/dev/null; }
-vram_floor() { [ -r /etc/ps5-bazzite-deck/vram-floor ] && tr -d '[:space:]' </etc/ps5-bazzite-deck/vram-floor; }  # MiB, v3.0.2+
 vram_parse() {                           # "4", "4G", "3.5GB", "1536M", "0x100000000" -> bytes (empty if invalid)
     local v; v=$(tr '[:lower:],' '[:upper:].' <<<"$1" | tr -d ' B')
     case $v in
@@ -409,37 +435,52 @@ vram_parse() {                           # "4", "4G", "3.5GB", "1536M", "0x10000
     esac
 }
 desc_vram() {
-    local cur fl; cur=$(vram_cur); fl=$(vram_floor)
+    local cur; cur=$(vram_cur)
     section
     say "$(L "Dos cosas que van juntas: la memoria de vídeo que el cargador reserva para la gráfica (${VRAMTXT}) y" "Two things that go together: the video memory the loader reserves for the GPU (${VRAMTXT}) and")"
     say "$(L "cuánta RAM normal le puede prestar Linux encima (GTT: ttm.pages_limit en $CMDLINE)." "how much normal RAM Linux may lend it on top (GTT: ttm.pages_limit in $CMDLINE).")"
     say "$(L "Ahora: VRAM ${cur:-sin fichero}${cur:+ ($(vram_gb "$cur"); Linux con $(vram_left "$cur") de RAM)}, GTT $(gtt_now || echo '?')$(gtt_set && echo ' (12 GB pedidos)')." "Now: VRAM ${cur:-no file}${cur:+ ($(vram_gb "$cur"); Linux with $(vram_left "$cur") of RAM)}, GTT $(gtt_now || echo '?')$(gtt_set && echo ' (12 GB asked for)').")"
-    say "$(L "La PS5 tiene 16 GB compartidos: lo que va a la VRAM lo pierde Linux. Recomendado: 4 GB de VRAM + 12 GB de GTT." "The PS5 has 16 GB shared: what goes to VRAM is lost to Linux. Recommended: 4 GB VRAM + 12 GB GTT.")"
-    say "$(L "POR QUÉ: con 512 MB (lo que pone el cargador) los juegos DirectX 12 / Unreal Engine 5 se caen a los" "WHY: with 512 MB (what the loader sets) DirectX 12 / Unreal Engine 5 games crash within")"
-    say "$(L "pocos segundos (VK_ERROR_DEVICE_LOST). Con 4 GB funcionan, a Linux le quedan ~10,6 GB y lo que no cabe en la" "a few seconds (VK_ERROR_DEVICE_LOST). With 4 GB they work, Linux keeps ~10.6 GB and what doesn't fit in")"
-    say "$(L "VRAM va a la GTT. Desde la imagen v3.0.2 el modo juego se guarda ${fl:-512} MB de VRAM para su propia imagen, así" "VRAM goes to GTT. Since image v3.0.2 Game Mode keeps ${fl:-512} MB of VRAM for its own picture, so")"
-    say "$(L "que un juego que llena la VRAM ya no lo tira ('Failed to pin framebuffer'): 4 GB vale también para juegos" "a game that fills VRAM no longer knocks it out ('Failed to pin framebuffer'): 4 GB is enough for heavy PC")"
-    say "$(L "de PC pesados, y deja más RAM a los emuladores (el zram tarda mucho más en llenarse que con 6 GB)." "games too, and leaves more RAM to emulators (zram takes much longer to fill than with 6 GB).")"
-    say "$(L "Menos de 4 GB: la imagen lo desaconseja. Más de 6 GB solo si un juego concreto lo necesita." "Less than 4 GB: the image advises against it. More than 6 GB only if a particular game needs it.")"
-    say "$(L "DESHACER: sudo cp $VRAMTXT.orig $VRAMTXT y quita ttm.pages_limit/ttm.page_pool_size de $CMDLINE" "UNDO: sudo cp $VRAMTXT.orig $VRAMTXT and remove ttm.pages_limit/ttm.page_pool_size from $CMDLINE")"
-    say "$(L "(o copia un $CMDLINE.bak-* encima). Cuenta solo tras APAGAR y arrancar con el cargador." "(or copy a $CMDLINE.bak-* over it). Takes effect only after POWERING OFF and booting with the loader.")"
+    if img_owns_vram; then
+        say "$(L "En esta imagen (v3.2 o posterior) lo decide la propia imagen: pone 2 GB de VRAM una vez por instalación" "On this image (v3.2 or later) the image itself decides: it sets 2 GB of VRAM once per install")"
+        say "$(L "(ps5-first-boot) y una GTT de 10 GB (ttm.pages_limit=2621440 en sus opciones del kernel). Los juegos guardan" "(ps5-first-boot) and a 10 GB GTT (ttm.pages_limit=2621440 in its kernel options). Games keep most")"
+        say "$(L "casi toda su memoria en la RAM normal y el modo juego tiene su propio sitio en la VRAM, así que no hace falta" "of their memory in normal RAM and Game Mode has its own room in VRAM, so nothing needs")"
+        say "$(L "tocar nada: NO recomendado por defecto. Sirve si quieres otra cantidad para un juego o emulador concreto." "changing: NOT recommended by default. Useful if you want another amount for a particular game or emulator.")"
+        say "$(L "Si aquí pides la GTT de 12 GB, solo cambia ttm.pages_limit en $CMDLINE (sin ttm.page_pool_size): las" "If you ask for the 12 GB GTT here, it only changes ttm.pages_limit in $CMDLINE (no ttm.page_pool_size): the")"
+        say "$(L "actualizaciones de la imagen (ps5-kargs-restore, ps5-bootc-sync) respetan tu valor en vez del suyo." "image's updates (ps5-kargs-restore, ps5-bootc-sync) keep your value instead of theirs.")"
+        say "$(L "DESHACER: sudo cp $VRAMTXT.orig $VRAMTXT (o echo 0x80000000 | sudo tee $VRAMTXT, los 2 GB de la imagen) y," "UNDO: sudo cp $VRAMTXT.orig $VRAMTXT (or echo 0x80000000 | sudo tee $VRAMTXT, the image's 2 GB) and,")"
+        say "$(L "si cambiaste la GTT, vuelve a poner ttm.pages_limit=2621440 (el de la imagen) en $CMDLINE a mano$([ $IS_BOOTC = 1 ] && echo '; después, sudo ps5-bootc-sync')." "if you changed the GTT, put ttm.pages_limit=2621440 (the image's) back in $CMDLINE by hand$([ $IS_BOOTC = 1 ] && echo '; then sudo ps5-bootc-sync').")"
+    else
+        say "$(L "La PS5 tiene 16 GB compartidos: lo que va a la VRAM lo pierde Linux. Recomendado: 4 GB de VRAM + 12 GB de GTT." "The PS5 has 16 GB shared: what goes to VRAM is lost to Linux. Recommended: 4 GB VRAM + 12 GB GTT.")"
+        say "$(L "POR QUÉ: con 512 MB (lo que pone el cargador) los juegos DirectX 12 / Unreal Engine 5 se caen a los" "WHY: with 512 MB (what the loader sets) DirectX 12 / Unreal Engine 5 games crash within")"
+        say "$(L "pocos segundos (VK_ERROR_DEVICE_LOST). Con 4 GB funcionan, a Linux le quedan ~10,6 GB y lo que no cabe en la" "a few seconds (VK_ERROR_DEVICE_LOST). With 4 GB they work, Linux keeps ~10.6 GB and what doesn't fit in")"
+        say "$(L "VRAM va a la GTT. Desde la imagen v3.0.2 el modo juego se guarda 512 MB de VRAM para su propia imagen, así" "VRAM goes to GTT. Since image v3.0.2 Game Mode keeps 512 MB of VRAM for its own picture, so")"
+        say "$(L "que un juego que llena la VRAM ya no lo tira ('Failed to pin framebuffer'): 4 GB vale también para juegos" "a game that fills VRAM no longer knocks it out ('Failed to pin framebuffer'): 4 GB is enough for heavy PC")"
+        say "$(L "de PC pesados, y deja más RAM a los emuladores (el zram tarda mucho más en llenarse que con 6 GB)." "games too, and leaves more RAM to emulators (zram takes much longer to fill than with 6 GB).")"
+        say "$(L "Menos de 4 GB: la imagen lo desaconseja. Más de 6 GB solo si un juego concreto lo necesita." "Less than 4 GB: the image advises against it. More than 6 GB only if a particular game needs it.")"
+        say "$(L "DESHACER: sudo cp $VRAMTXT.orig $VRAMTXT y quita ttm.pages_limit/ttm.page_pool_size de $CMDLINE a mano." "UNDO: sudo cp $VRAMTXT.orig $VRAMTXT and remove ttm.pages_limit/ttm.page_pool_size from $CMDLINE by hand.")"
+    fi
+    cmd_bak_note
+    say "$(L "Cuenta solo tras APAGAR y arrancar con el cargador." "Takes effect only after POWERING OFF and booting with the loader.")"
 }
 check_vram() {
     sudo test -f "$CMDLINE" || return 2
     local cur; cur=$(vram_cur)
     if [ -n "${VRAM_SIZE:-}" ]; then [ "$cur" = "$VRAM_SIZE" ] || return 1   # the amount you chose here
+    elif img_owns_vram; then [ -n "$cur" ] || return 1                     # nothing chosen: what the image set counts
     else [ -n "$cur" ] && [ "$(( cur ))" -ge $((2 << 30)) ] || return 1; fi  # nothing chosen: any 2 GB or more counts
     if [ "${VRAM_GTT:-}" = off ]; then return 0; fi                        # you said no to the bigger GTT
+    if img_owns_vram && [ "${VRAM_GTT:-}" != on ]; then gtt_image; return; fi   # the image's 10 GB GTT counts
     gtt_set
 }
 apply_vram() {
     local c bytes cur; cur=$(vram_cur)
     if [ $ALL = 1 ]; then bytes=$(( VRAM_WANT ))
     else
-        local g
+        local g rec=4 rec_es=recomendado rec_en=recommended
+        img_owns_vram && rec=2 rec_es='la de la imagen' rec_en="the image's"
         for g in 2 4 5 6 8; do
             bytes=$(vram_parse "$g")
-            say "$(L "$(printf '%-7s' "$(vram_gb "$bytes")") → Linux con $(vram_left "$bytes") de RAM$([ "$g" = 4 ] && echo '   (recomendado)')" "$(printf '%-7s' "$(vram_gb "$bytes")") → Linux with $(vram_left "$bytes") of RAM$([ "$g" = 4 ] && echo '   (recommended)')")"
+            say "$(L "$(printf '%-7s' "$(vram_gb "$bytes")") → Linux con $(vram_left "$bytes") de RAM$([ "$g" = "$rec" ] && echo "   ($rec_es)")" "$(printf '%-7s' "$(vram_gb "$bytes")") → Linux with $(vram_left "$bytes") of RAM$([ "$g" = "$rec" ] && echo "   ($rec_en)")")"
         done
         while :; do
             read -rp "$(L "  ¿Cuánta VRAM? (p. ej. 4, 5G, 4608M; Intro = $(vram_gb "$VRAM_WANT")): " "  How much VRAM? (e.g. 4, 5G, 4608M; Enter = $(vram_gb "$VRAM_WANT")): ")" c </dev/tty
@@ -448,7 +489,7 @@ apply_vram() {
             elif [ "$bytes" -lt $VRAM_MIN ] || [ "$bytes" -gt $VRAM_MAX ]; then
                 say "$(L "Tiene que estar entre $(vram_gb $VRAM_MIN) y $(vram_gb $VRAM_MAX)." "It must be between $(vram_gb $VRAM_MIN) and $(vram_gb $VRAM_MAX).")"
             elif [ $(( bytes % VRAM_STEP )) != 0 ]; then say "$(L "Tiene que ser múltiplo de 256 MB (p. ej. 3G, 3.25G, 1536M)." "It must be a multiple of 256 MB (e.g. 3G, 3.25G, 1536M).")"
-            elif [ "$bytes" -lt $VRAM_SAFE ] && ! ask "$(L "  Con menos de 4 GB algunos juegos se caen y el modo juego puede quedarse sin sitio para su imagen. ¿Seguro?" "  With less than 4 GB some games crash and Game Mode may run out of room for its picture. Sure?")" N; then :
+            elif ! img_owns_vram && [ "$bytes" -lt $VRAM_SAFE ] && ! ask "$(L "  Con menos de 4 GB algunos juegos se caen y el modo juego puede quedarse sin sitio para su imagen. ¿Seguro?" "  With less than 4 GB some games crash and Game Mode may run out of room for its picture. Sure?")" N; then :
             else break; fi
         done
     fi
@@ -458,17 +499,34 @@ apply_vram() {
     sudo test -f "$VRAMTXT.orig" || { [ -n "$cur" ] && sudo cp "$VRAMTXT" "$VRAMTXT.orig"; }
     echo "$VRAM_WANT" | sudo tee "$VRAMTXT" >/dev/null || return 1
     say "$(L "VRAM: $(vram_gb "$VRAM_WANT") ($VRAM_WANT); Linux tendrá $(vram_left "$VRAM_WANT") de RAM tras el próximo arranque en frío." "VRAM: $(vram_gb "$VRAM_WANT") ($VRAM_WANT); Linux will have $(vram_left "$VRAM_WANT") of RAM after the next cold boot.")"
-    say "$(L "GTT de 12 GB: la gráfica puede tomar prestada RAM normal hasta 12 GB cuando la VRAM se llena (sin ello," "12 GB GTT: the GPU may borrow normal RAM up to 12 GB when VRAM is full (without it, the kernel's")"
-    say "$(L "el límite del núcleo es la mitad de la RAM). No reserva nada: solo usa la RAM que el juego necesita." "limit is half the RAM). It reserves nothing: it only uses the RAM the game needs.")"
-    if ask "$(L "  ¿Poner la GTT a 12 GB (ttm.pages_limit=$GTT_PAGES ttm.page_pool_size=$GTT_PAGES)?" "  Set GTT to 12 GB (ttm.pages_limit=$GTT_PAGES ttm.page_pool_size=$GTT_PAGES)?")" S; then
-        if ! gtt_set; then
-            sudo cp "$CMDLINE" "$CMDLINE.bak-$(date +%Y%m%d-%H%M%S)" || return 1
-            cmd_set ttm.pages_limit "$GTT_PAGES" && cmd_set ttm.page_pool_size "$GTT_PAGES" || return 1
-            COLD=1
+    if img_owns_vram; then
+        # The image already gives a 10 GB GTT: 12 GB is offered (off by default) and only through ttm.pages_limit,
+        # which the image's ps5-kargs-restore / ps5-bootc-sync keep as the user's value.
+        say "$(L "GTT: la imagen ya da 10 GB (ttm.pages_limit=2621440). 12 GB deja a la gráfica tomar prestados 2 GB más de" "GTT: the image already gives 10 GB (ttm.pages_limit=2621440). 12 GB lets the GPU borrow 2 GB more normal")"
+        say "$(L "RAM normal; no reserva nada. Las actualizaciones de la imagen respetan tu valor." "RAM; it reserves nothing. The image's updates keep your value.")"
+        if ask "$(L "  ¿Poner la GTT a 12 GB (ttm.pages_limit=$GTT_PAGES)?" "  Set GTT to 12 GB (ttm.pages_limit=$GTT_PAGES)?")" N; then
+            if ! gtt_set; then
+                sudo cp "$CMDLINE" "$CMDLINE.bak-$(date +%Y%m%d-%H%M%S)" || return 1
+                cmd_set ttm.pages_limit "$GTT_PAGES" || return 1
+                COLD=1
+            fi
+            remember VRAM_GTT on
+        else
+            remember VRAM_GTT ''              # the image's GTT
         fi
-        remember VRAM_GTT on
     else
-        remember VRAM_GTT off
+        say "$(L "GTT de 12 GB: la gráfica puede tomar prestada RAM normal hasta 12 GB cuando la VRAM se llena (sin ello," "12 GB GTT: the GPU may borrow normal RAM up to 12 GB when VRAM is full (without it, the kernel's")"
+        say "$(L "el límite del núcleo es la mitad de la RAM). No reserva nada: solo usa la RAM que el juego necesita." "limit is half the RAM). It reserves nothing: it only uses the RAM the game needs.")"
+        if ask "$(L "  ¿Poner la GTT a 12 GB (ttm.pages_limit=$GTT_PAGES ttm.page_pool_size=$GTT_PAGES)?" "  Set GTT to 12 GB (ttm.pages_limit=$GTT_PAGES ttm.page_pool_size=$GTT_PAGES)?")" S; then
+            if ! gtt_set; then
+                sudo cp "$CMDLINE" "$CMDLINE.bak-$(date +%Y%m%d-%H%M%S)" || return 1
+                cmd_set ttm.pages_limit "$GTT_PAGES" && cmd_set ttm.page_pool_size "$GTT_PAGES" || return 1
+                COLD=1
+            fi
+            remember VRAM_GTT on
+        else
+            remember VRAM_GTT off
+        fi
     fi
     [ $COLD = 1 ] || say "$(L "Sin cambios respecto a lo que ya usa la consola: no hace falta apagar." "No change from what the console already uses: no need to power off.")"
 }
@@ -494,7 +552,8 @@ desc_gpu40() {
     say "$(L "unidades); en otras salen puntitos verdes u otros fallos gráficos, un tinte morado o cuelgues." "units); on others you get green dots or other graphical glitches, a purple tint or crashes.")"
     say "$(L "Pruébalo con varios juegos exigentes un buen rato; si ves algo de eso, vuelve a 36 aquí mismo." "Try it with several demanding games for a good while; if you see any of that, go back to 36 right here.")"
     say "$(L "Solo PS5 original y Slim (en la Pro ya están todas activas). Las actualizaciones de la imagen lo respetan." "Original PS5 and Slim only (on a Pro all are already active). Image updates respect it.")"
-    say "$(L "DESHACER: vuelve a este bloque (menú 52 → gpu40) y elige 36, o copia un $CMDLINE.bak-* encima." "UNDO: come back to this block (menu 52 → gpu40) and choose 36, or copy a $CMDLINE.bak-* over it.")"
+    say "$(L "DESHACER: vuelve a este bloque (menú 52 → gpu40) y elige 36, o:" "UNDO: come back to this block (menu 52 → gpu40) and choose 36, or:")"
+    cmd_undo "amdgpu.ps5_cu_unlock="
     say "$(L "Cuenta solo tras APAGAR y arrancar con el cargador. Comprobar: sudo dmesg | grep active_cu_number" "Takes effect only after POWERING OFF and booting with the loader. Check: sudo dmesg | grep active_cu_number")"
 }
 check_gpu40() {
@@ -535,6 +594,17 @@ ZRAM_OLD=/etc/systemd/zram-generator.conf.d/90-ps5-toolbox.conf          # its n
 ZRAM_LZ4_HAND=/etc/systemd/zram-generator.conf.d/91-lz4.conf             # the lz4 test by hand that this block replaces
 ZRAM_WANT=${ZRAM_SIZE:-ram}
 ZRAM_ALGO_WANT=${ZRAM_ALGO:-lz4}
+# From image v3.2 memory is the image's own design: 2 GB VRAM, 10 GB GTT, Bazzite's zram (half the RAM, zstd) and its
+# own 10 GiB swap file below it (/var/swap/swapfile, ps5-swapfile; off: sudo touch /etc/ps5-bazzite-deck/swap-off).
+# There zram and swapdisco are "not applicable" unless they were applied before (then they still report, to undo).
+img_swap() { [ -x /usr/bin/ps5-swapfile ]; }
+IMG_SWAPFILE=/var/swap/swapfile
+img_swap_desc() {                        # the image's memory design, for the zram and swapdisco descriptions
+    img_swap || return 0
+    say "$(L "ESTA IMAGEN ya trae su propio diseño de memoria: zram de la mitad de la RAM con zstd y, por debajo, un fichero" "THIS IMAGE already has its own memory design: zram of half the RAM with zstd and, below it, a swap file")"
+    say "$(L "de intercambio de 10 GB ($IMG_SWAPFILE, ps5-swapfile) que convierte un cierre por falta de memoria en lentitud." "of 10 GB ($IMG_SWAPFILE, ps5-swapfile) that turns an out-of-memory kill into a slowdown.")"
+    say "$(L "Para apagar la swap de la imagen: sudo touch /etc/ps5-bazzite-deck/swap-off (y reinicia)." "To switch the image's swap off: sudo touch /etc/ps5-bazzite-deck/swap-off (and reboot).")"
+}
 zram_now() { swapon --show=NAME,SIZE,USED --noheadings 2>/dev/null | awk -v u="$(L usada used)" '$1 ~ /zram/ { print $2 " (" u " " $3 ")" }'; }
 zram_algo_now() { sed -n 's/.*\[\([^]]*\)\].*/\1/p' /sys/block/zram0/comp_algorithm 2>/dev/null; }   # the one in [brackets]
 zram_algos() { tr -d '[]' </sys/block/zram0/comp_algorithm 2>/dev/null; }    # what this kernel offers
@@ -545,6 +615,12 @@ desc_zram() {
     section
     say "$(L "La swap zram: memoria que se comprime dentro de la propia RAM cuando falta. Dos cosas: su tamaño y el" "The zram swap: memory that is compressed inside the RAM itself when it runs short. Two things: its size and the")"
     say "$(L "compresor." "compressor.")"
+    img_swap_desc
+    img_swap && {
+        say "$(L "Aun así, en esta imagen se recomienda: medido en una PS5 original con un emulador pesado, la zram de la mitad" "Still recommended on this image: measured on an original PS5 with a heavy emulator, the half-size zram filled")"
+        say "$(L "  se llenó a los 20-25 min y desbordó al fichero de intercambio del disco USB (tirones de hasta 1,4 s); con" "  up in 20-25 min and spilled to the swap file on the USB disk (stalls up to 1.4 s); with zram = all the RAM")"
+        say "$(L "  zram = toda la RAM y lz4, 84 min sin tocar el disco. La swap de la imagen se queda debajo como reserva." "  and lz4, 84 min without touching the disk. The image's swap file stays below as a reserve.")"
+    }
     say "$(L "Ahora: ${now:-sin zram}${conf:+, configurada como zram-size = $conf}${algo:+, comprime con $algo}." "Now: ${now:-no zram}${conf:+, set as zram-size = $conf}${algo:+, compresses with $algo}.")"
     say "$(L "Propuesta: zram-size = $ZRAM_WANT (toda la RAM de Linux, como SteamOS) y compresor $ZRAM_ALGO_WANT, en $ZRAM_DROPIN." "Proposal: zram-size = $ZRAM_WANT (all of Linux's RAM, like SteamOS) and compressor $ZRAM_ALGO_WANT, in $ZRAM_DROPIN.")"
     say "$(L "POR QUÉ el tamaño: Bazzite pone la mitad. Un juego grande (p. ej. un Unreal Engine 5 con 6 GB de VRAM) la" "WHY the size: Bazzite sets half. A big game (e.g. an Unreal Engine 5 one with 6 GB of VRAM) fills it")"
@@ -591,6 +667,14 @@ apply_zram() {
 SWAPFILE=/var/swapfile
 SWAP_MARK='# ps5-bazzite-toolbox (bloque swapdisco)'
 SWAP_GB=${SWAP_GB:-16}
+# A file made with dd has the generic var_t label: with SELinux enforcing, the swap unit systemd makes from fstab may not
+# switch it on at boot. It gets swapfile_t with chcon, as the image's own ps5-swapfile does for its file.
+swap_label_ok() {
+    [ "$(getenforce 2>/dev/null)" = Enforcing ] || return 0
+    sudo stat -c %C "$SWAPFILE" 2>/dev/null | grep -q ':swapfile_t:'
+}
+swap_label() { command -v chcon >/dev/null || return 0; sudo chcon -t swapfile_t "$SWAPFILE" 2>/dev/null || [ "$(getenforce 2>/dev/null)" != Enforcing ]; }
+swapdisco_had() { [ -e "$SWAPFILE" ] || grep -qs "^$SWAPFILE " /etc/fstab; }   # applied before (by this block)
 swapfile_gb() {                          # size of the active swap file in GB, or nothing
     awk -v f="$SWAPFILE" '$1 == f { printf "%d\n", $3 / 1048576 + 0.5 }' /proc/swaps 2>/dev/null
 }
@@ -600,24 +684,34 @@ desc_swapdisco() {
     section
     say "$(L "Swap en el disco: un fichero de intercambio ($SWAPFILE) DETRÁS de la zram. La zram se sigue usando" "Swap on disk: a swap file ($SWAPFILE) BEHIND the zram. The zram is still used")"
     say "$(L "primero (prioridad 100); el disco (prioridad 10) solo cuando la zram se ha llenado." "first (priority 100); the disk (priority 10) only once the zram is full.")"
+    img_swap_desc
+    img_swap && say "$(L "Por eso esta parte NO aplica aquí salvo que ya la tuvieras puesta (entonces se sigue mostrando, para quitarla)." "So this part does NOT apply here unless you already had it set (then it is still shown, so you can remove it).")"
     say "$(L "Ahora: $([ -n "$now" ] && echo "$now GB activos" || echo 'sin swap en disco'); disco del sistema: ${fs:-?}$([ -n "$usb" ] && echo ', por USB')." "Now: $([ -n "$now" ] && echo "$now GB active" || echo 'no disk swap'); system disk: ${fs:-?}$([ -n "$usb" ] && echo ', over USB').")"
     say "$(L "POR QUÉ: con la zram llena, si un programa pide más memoria el sistema lo cierra («escasez de memoria" "WHY: with the zram full, if a program asks for more memory the system kills it (\"out of memory")"
     say "$(L "evitada»). Con swap en disco el juego va más lento en esos picos, pero no se cierra. Útil para emuladores" "avoided\"). With disk swap the game runs slower at those peaks, but is not killed. Useful for emulators")"
     say "$(L "que se pasan de memoria (Switch 2: Lichii llega a pedir más de 14 GB)." "that overrun memory (Switch 2: Lichii can ask for more than 14 GB).")"
     say "$(L "RIESGO: si el disco va por USB y se escribe mucho en la swap, los atascos del USB pueden congelar todo el" "RISK: if the disk is on USB and a lot is written to swap, USB stalls can freeze the whole")"
     say "$(L "sistema unos segundos. Si notas eso (ratón parado), quítala. Ocupa en el disco el tamaño que elijas." "system for a few seconds. If you notice that (mouse stuck), remove it. It takes the size you choose on the disk.")"
+    say "$(L "SELinux: con SELinux activo el fichero necesita la etiqueta swapfile_t para activarse al arrancar; se la pone" "SELinux: with SELinux enforcing the file needs the swapfile_t label to be switched on at boot; it gets it")"
+    say "$(L "(chcon -t swapfile_t, como hace la imagen con la suya), también a una swap creada por una versión anterior." "(chcon -t swapfile_t, as the image does with its own), also on a swap made by an earlier version.")"
     say "$(L "DESHACER: este bloque con tamaño 0 (menú 52 → swapdisco), o a mano: sudo swapoff $SWAPFILE;" "UNDO: this block with size 0 (menu 52 → swapdisco), or by hand: sudo swapoff $SWAPFILE;")"
     say "sudo sed -i '\\|^$SWAP_MARK\$|,+1d' /etc/fstab; sudo rm $SWAPFILE"
 }
 check_swapdisco() {
     case $(findmnt -no FSTYPE -T /var 2>/dev/null) in ext4|xfs|btrfs) ;; *) return 2 ;; esac
+    img_swap && ! swapdisco_had && return 2  # the image's own swap file (see img_swap)
     [ "${SWAP_GB:-16}" = 0 ] && { [ -z "$(swapfile_gb)" ]; return; }
-    [ "$(swapfile_gb)" = "$SWAP_GB" ] && grep -qs "^$SWAPFILE " /etc/fstab
+    [ "$(swapfile_gb)" = "$SWAP_GB" ] && grep -qs "^$SWAPFILE " /etc/fstab && swap_label_ok
 }
 apply_swapdisco() {
     local fs free
     value SWAP_GB "$(L "Tamaño en GB (8, 16, 24 o 32; 16 recomendado; 0 = quitarla)" "Size in GB (8, 16, 24 or 32; 16 recommended; 0 = remove it)")" "$SWAP_GB"
     [[ $SWAP_GB =~ ^[0-9]+$ ]] || { say "$(L "Tamaño no válido: $SWAP_GB" "Invalid size: $SWAP_GB")"; return 1; }
+    if [ "$SWAP_GB" != 0 ] && [ "$(swapfile_gb)" = "$SWAP_GB" ] && grep -qs "^$SWAPFILE " /etc/fstab; then
+        swap_label || return 1                # already there at this size: only the SELinux label was missing
+        say "$(L "Swap en disco: $SWAP_GB GB, ya estaba; etiqueta SELinux swapfile_t puesta." "Disk swap: $SWAP_GB GB, already there; SELinux label swapfile_t set.")"
+        return 0
+    fi
     if [ -e "$SWAPFILE" ] || grep -qs "^$SWAPFILE " /etc/fstab; then
         say "$(L "Quitando la swap en disco que había..." "Removing the existing disk swap...")"
         sudo swapoff "$SWAPFILE" 2>/dev/null
@@ -634,6 +728,7 @@ apply_swapdisco() {
         sudo dd if=/dev/zero of="$SWAPFILE" bs=1M count=$((SWAP_GB * 1024)) status=progress || return 1
         sudo chmod 600 "$SWAPFILE" && sudo mkswap "$SWAPFILE" >/dev/null || return 1
     fi
+    swap_label || return 1
     sudo swapon -p 10 "$SWAPFILE" || return 1
     printf '%s\n%s none swap defaults,pri=10,nofail 0 0\n' "$SWAP_MARK" "$SWAPFILE" | sudo tee -a /etc/fstab >/dev/null || return 1
     say "$(L "Swap en disco: $SWAP_GB GB activos, detrás de la zram (se mantiene al reiniciar)." "Disk swap: $SWAP_GB GB active, behind the zram (kept across reboots).")"
@@ -665,6 +760,8 @@ desc_memoria() {
     say "$(L "EN PRUEBAS: en una PS5 original con 4 GB de VRAM y los cuatro puestos, un emulador de Switch 2 aguantó más de" "EXPERIMENTAL: on an original PS5 with 4 GB VRAM and all four on, a Switch 2 emulator ran more than")"
     say "$(L "2 h sin tirones de memoria y la presión no pasó del 7 %; aún no se ha comparado con los valores de Bazzite" "2 h without memory stutters and pressure stayed under 7 %; not yet compared with Bazzite's values")"
     say "$(L "en la misma partida. Pregunta cada uno por separado:" "in the same session. It asks for each one separately:")"
+    ver_ge 3.2 && say "$(L "En esta imagen (v3.2 o posterior) la propia imagen tiene su diseño de memoria (2 GB de VRAM, GTT de 10 GB," "On this image (v3.2 or later) the image has its own memory design (2 GB VRAM, 10 GB GTT,")" \
+                      "$(L "zram y su fichero de intercambio): esto es una alternativa que no se ha comparado con él. NO recomendado." "zram and its swap file): this is an alternative that hasn't been compared with it. NOT recommended.")"
     say "$(L "  swappiness 10 (Bazzite: 180): no mandar el juego al intercambio mientras quede RAM libre; al recuperarlo" "  swappiness 10 (Bazzite: 180): don't push the game to swap while RAM is still free; getting it back")"
     say "$(L "      se congela segundos." "      freezes it for seconds.")"
     say "$(L "  compactación 100 (núcleo: 20): juntar huecos de memoria en segundo plano; la GPU pide bloques de 2 MB y" "  compaction 100 (kernel: 20): defragment memory in the background; the GPU asks for 2 MB blocks and")"
@@ -726,9 +823,18 @@ apply_memoria() {
 # (CPU_BOOST=0, ps5boost does the boost).
 # v2.8 took target_temp and `ps5-perf fan` out; v2.8.1+ has the target as a boot parameter instead,
 # ps5_fan.target= in cmdline.txt (40 to Sony's 91, 0 = Sony's; 80 when absent), read-only once booted.
+# Oberon (v3.4.10+, original PS5 and Slim): a CPU governor that hands the clocks to the PS5's firmware under load,
+# managed by ps5-perf (no on/off any more: "ps5-perf status" never prints ": on"). There the perf and tools modes don't
+# apply, and tools is never offered: ps5boost forcing CPU/GPU to the maximum fights Oberon and the GPU's clock gating.
+# Only the fan target is left, while the image still has ps5_fan.target (it does on v3.5.12).
 FAN_SYS=/sys/bus/platform/devices/ps5-fan/target_temp
 FAN_PARAM=/sys/module/ps5_fan/parameters/target
 has_perf() { command -v ps5-perf >/dev/null; }
+is_oberon() {
+    [ "$(cat /sys/module/mp1/parameters/oberon_supported 2>/dev/null)" = Y ] ||
+        { has_perf && ps5-perf status 2>/dev/null | grep -qE 'governors: +oberon'; }
+}
+tools_on() { systemctl is-enabled -q ps5fan.service 2>/dev/null || systemctl is-enabled -q ps5boost.service 2>/dev/null; }
 fan_mode() { echo "${FAN_MODE:-$(systemctl is-enabled -q ps5fan.service 2>/dev/null && echo tools || { has_perf && echo perf || echo tools; })}"; }
 fan_now() { if [ -e "$FAN_PARAM" ]; then cat "$FAN_PARAM"; else cat "$FAN_SYS"; fi 2>/dev/null; }
 fan_cmdline_ok() {                       # the boot parameter matches FAN_TARGET (none for the image's 80)
@@ -740,6 +846,17 @@ perf_set() {                             # perf_set KEY [VALUE] -> sets (or with
 }
 desc_fans() {
     section
+    if is_oberon; then
+        say "$(L "Ventilador y frecuencia de la CPU. En ESTA imagen manda Oberon: el gobernador de la imagen que da las" "Fan and CPU frequency. On THIS image Oberon is in charge: the image's governor that hands the clocks to")"
+        say "$(L "frecuencias al firmware de la PS5 cuando hay carga (ps5-perf status). No hay nada que encender." "the PS5's firmware under load (ps5-perf status). There is nothing to switch on.")"
+        say "$(L "El modo tools (ps5fan + ps5boost de ps5-linux-tools) NO se ofrece: ps5boost pone CPU/GPU al máximo y pelea" "The tools mode (ps5fan + ps5boost from ps5-linux-tools) is NOT offered: ps5boost sets CPU/GPU to the maximum and")"
+        say "$(L "con Oberon y con el ahorro de reloj de la GPU. Si los tenías, este bloque los desactiva." "fights Oberon and the GPU's clock gating. If you had them, this block disables them.")"
+        [ -e "$FAN_PARAM" ] && say "$(L "Solo queda la TEMPERATURA OBJETIVO del ventilador: ps5_fan.target= en $CMDLINE (con copia previa), desde el" "Only the fan TARGET TEMPERATURE is left: ps5_fan.target= in $CMDLINE (backed up first), from the")" \
+                                 "$(L "siguiente reinicio. Sin él, 80 °C (silencioso); 70 °C enfría más con algo más de ruido. NO recomendado por defecto." "next reboot. Without it, 80 °C (quiet); 70 °C cools more with a bit more noise. NOT recommended by default.")"
+        say "$(L "Ahora: Oberon, objetivo $(fan_now || echo '?') °C${FAN_TARGET:+ (elegido: $FAN_TARGET)}$(tools_on && echo '; ps5fan/ps5boost ACTIVADOS')." "Now: Oberon, target $(fan_now || echo '?') °C${FAN_TARGET:+ (chosen: $FAN_TARGET)}$(tools_on && echo '; ps5fan/ps5boost ENABLED').")"
+        say "$(L "DESHACER: objetivo → vacío aquí (o quita ps5_fan.target= de $CMDLINE a mano$([ $IS_BOOTC = 1 ] && echo '; después, sudo ps5-bootc-sync'))." "UNDO: target → empty here (or remove ps5_fan.target= from $CMDLINE by hand$([ $IS_BOOTC = 1 ] && echo '; then sudo ps5-bootc-sync')).")"
+        return
+    fi
     say "$(L "Ventilador y frecuencia de la CPU. Dos formas de encender el control del ventilador, no a la vez:" "Fan and CPU frequency. Two ways to turn on fan control, not at the same time:")"
     has_perf && say "$(L "- perf: ps5-perf, el que trae la imagen (v1.5.0+): boost de CPU y temperatura objetivo del" "- perf: ps5-perf, the one the image ships (v1.5.0+): CPU boost and fan target temperature.")" \
                     "$(L "  ventilador. Nada que instalar y se actualiza con la imagen. Ajustes en $PERFCONF." "  Nothing to install and it updates with the image. Settings in $PERFCONF.")"
@@ -765,6 +882,11 @@ fan_target_ask() {                       # fan_target_ask LO HI -> FAN_TARGET in
 }
 check_fans() {
     local m; m=$(fan_mode)
+    if is_oberon; then                   # Oberon: no perf/tools mode; ps5fan/ps5boost must be off; only the fan target
+        tools_on && return 1
+        [ -e "$FAN_PARAM" ] || return 2
+        fan_cmdline_ok; return
+    fi
     if [ "$m" = perf ]; then
         has_perf || return 1
         ! systemctl is-enabled -q ps5fan.service 2>/dev/null && ps5-perf status 2>/dev/null | grep >/dev/null ': on' || return 1
@@ -779,6 +901,22 @@ check_fans() {
 }
 apply_fans() {
     local m; m=$(fan_mode)
+    if is_oberon; then
+        if tools_on; then
+            sudo systemctl disable --now ps5fan.service ps5boost.service 2>/dev/null
+            say "$(L "ps5fan y ps5boost desactivados: con Oberon no hacen falta y ps5boost pelea con él." "ps5fan and ps5boost disabled: with Oberon they aren't needed and ps5boost fights it.")"
+        fi
+        remember FAN_MODE ''
+        [ -e "$FAN_PARAM" ] || return 0
+        fan_target_ask 60 91
+        fan_cmdline_ok && return 0
+        sudo cp "$CMDLINE" "$CMDLINE.bak-$(date +%Y%m%d-%H%M%S)" || return 1
+        if [ -n "${FAN_TARGET:-}" ]; then cmd_set ps5_fan.target "$FAN_TARGET" || return 1
+        else sudo sed -i -E 's/ *ps5_fan\.target=[^ ]*//' "$CMDLINE" || return 1; fi
+        say "$(L "Objetivo ahora: $(fan_now || echo '?') °C; desde el siguiente reinicio: ${FAN_TARGET:-80} °C." "Target now: $(fan_now || echo '?') °C; from the next reboot: ${FAN_TARGET:-80} °C.")"
+        REBOOT=1
+        return 0
+    fi
     has_perf && value FAN_MODE "$(L "¿perf o tools?" "perf or tools?")" "$m"; m=${FAN_MODE:-tools}
     if [ -e "$FAN_PARAM" ]; then fan_target_ask 60 91
     elif has_perf && [ -e "$FAN_SYS" ]; then fan_target_ask 60 85; fi
@@ -900,7 +1038,8 @@ EOF
 # Plymouth's splash only shows the logo, and once held a boot for 3 minutes until a VT switch. NOT cardwired, although
 # it delays graphical.target ~10 s: Game Mode starts Steam through "cardwire launch" (gamescope-session-plus), which
 # needs the daemon; without it the session dies, Bazzite resets Steam and falls back to the desktop.
-# Earlier test builds masked it: unmask it here.
+# Earlier test builds masked it: unmask it here. v3.4.7/v3.4.8 fixed the splash (plymouth.ignore-serial-consoles, the
+# spinner theme instead of bgrt): from v3.4 off by default, still available for whoever prefers the boot text.
 cardwired_masked() { [ "$(systemctl is-enabled cardwired.service 2>/dev/null)" = masked ]; }
 desc_arranque() {
     section
@@ -908,8 +1047,9 @@ desc_arranque() {
     say "$(L "$CMDLINE verás el texto del arranque en su lugar." "$CMDLINE you will see the boot text instead.")"
     cardwired_masked && say "$(L "Y vuelve a activar cardwired, que una versión de prueba quitaba: el modo juego lo necesita." "It also re-enables cardwired, which a test build removed: Game Mode needs it.")"
     say "$(L "POR QUÉ: una vez dejó el arranque parado 3 minutos hasta pulsar Ctrl+Alt+F3, y no aporta nada." "WHY: once it left the boot stuck for 3 minutes until Ctrl+Alt+F3 was pressed, and it adds nothing.")"
-    say "$(L "DESHACER: quita plymouth.enable=0 rd.plymouth=0 de $CMDLINE (o copia un $CMDLINE.bak-* encima)." "UNDO: remove plymouth.enable=0 rd.plymouth=0 from $CMDLINE (or copy a $CMDLINE.bak-* over it).")"
-    say "$(L "Cuenta a partir del siguiente arranque." "Takes effect from the next boot.")"
+    ver_ge 3.4 && say "$(L "En esta imagen (v3.4 o posterior) la pantalla de carga está arreglada (plymouth.ignore-serial-consoles y el" "On this image (v3.4 or later) the loading screen is fixed (plymouth.ignore-serial-consoles and the")" \
+                      "$(L "tema spinner): NO recomendado, sigue disponible si prefieres ver el texto del arranque." "spinner theme): NOT recommended, still available if you prefer to see the boot text.")"
+    cmd_undo "plymouth.enable=0 rd.plymouth=0" "Cuenta a partir del siguiente arranque." "Takes effect from the next boot."
 }
 check_arranque() {
     sudo test -f "$CMDLINE" || return 2
@@ -931,18 +1071,26 @@ apply_arranque() {
 # "adapter OK" and nothing happens. ps5-bt-guard checks what matters - does bluetoothd have a controller? -
 # and reloads btusb if not (an adapter you switched off still counts as present, so it's left alone).
 bt_present() { timeout 5 bluetoothctl list 2>/dev/null | grep >/dev/null '^Controller'; }
+# Later images' ps5-bt-revive also counts a missing hci0 as hung and reloads btusb: then ps5-bt-guard isn't needed.
+bt_revive_handles() { grep -qs '\[ -e /sys/class/bluetooth/hci0 \] || return 1' /usr/bin/ps5-bt-revive; }
 desc_bt() {
     section
     say "$(L "Instala ps5-bt-guard: al arrancar y al despertar comprueba que el Bluetooth tiene adaptador y, si" "Installs ps5-bt-guard: at boot and on wake it checks that Bluetooth has an adapter and, if")"
     say "$(L "no, recarga su driver (btusb) hasta dos veces. Si lo apagaste tú, no lo toca." "not, reloads its driver (btusb) up to twice. If you switched it off yourself, it leaves it alone.")"
     say "$(L "POR QUÉ: a veces el chip IW620 no responde a su primer reinicio al arrancar ('hci0: Opcode 0x0c03" "WHY: sometimes the IW620 chip does not answer its first reset at boot ('hci0: Opcode 0x0c03")"
     say "$(L "failed: -110') y el Bluetooth se queda sin adaptador: el mando no conecta y 'bluetoothctl' dice" "failed: -110') and Bluetooth is left with no adapter: the controller can't connect and 'bluetoothctl' says")"
-    say "$(L "'No default controller available'. El ps5-bt-revive de la imagen no reconoce ese error." "'No default controller available'. The image's ps5-bt-revive does not recognise that error.")"
+    if bt_revive_handles; then
+        say "$(L "'No default controller available'. En ESTA imagen ps5-bt-revive ya lo detecta (sin hci0 recarga btusb):" "'No default controller available'. On THIS image ps5-bt-revive already detects it (no hci0: reloads btusb):")"
+        say "$(L "NO aplica, salvo que ya lo tuvieras instalado (entonces se sigue mostrando, para quitarlo)." "does NOT apply, unless you already had it installed (then it is still shown, so you can remove it).")"
+    else
+        say "$(L "'No default controller available'. El ps5-bt-revive de la imagen no reconoce ese error." "'No default controller available'. The image's ps5-bt-revive does not recognise that error.")"
+    fi
     say "$(L "Ahora: adaptador $(bt_present && echo presente || echo AUSENTE)." "Now: adapter $(bt_present && echo present || echo ABSENT).")"
     say "$(L "DESHACER: sudo systemctl disable ps5-bt-guard." "UNDO: sudo systemctl disable ps5-bt-guard.")"
 }
 check_bt() {
     lsusb -d 1286:2059 >/dev/null 2>&1 || return 2   # only the IW620 (original PS5)
+    bt_revive_handles && [ ! -x /usr/local/sbin/ps5-bt-guard ] && return 2   # the image does it
     [ -x /usr/local/sbin/ps5-bt-guard ] && systemctl is-enabled -q ps5-bt-guard.service 2>/dev/null
 }
 apply_bt() {
@@ -1060,6 +1208,53 @@ EOF
     return 0
 }
 
+# --- usbawake ------------------------------------------------------------------------------------
+# From image v3.5.11 on, 99-ps5-usb-power.rules lets usb-storage disks behind the APU's xHCI (Ariel) runtime-suspend
+# after 2 s idle. xhci_pci.ps5_ariel_lpm=0 only turns off the link's U1/U2 states, not this. When the system itself
+# lives on that disk, every wake-up can be a stall. One udev rule, read after the image's (99-zz), keeps only the boot
+# drive awake; other USB devices keep the image's power saving.
+USB_AWAKE_RULE=/etc/udev/rules.d/99-zz-ps5-bazzite-toolbox-usb-awake.rules
+usb_autosuspend_image() { grep -qs 'autosuspend_delay_ms' /etc/udev/rules.d/99-ps5-usb-power.rules /usr/lib/udev/rules.d/99-ps5-usb-power.rules; }
+boot_usb_dev() {                         # sysfs dir of the boot drive's USB device
+    local d u; d=$(root_disk); [ -n "$d" ] || return 1
+    u=$(readlink -f "/sys/block/$d/device"); while [ "$u" != / ] && [ ! -f "$u/idVendor" ]; do u=$(dirname "$u"); done
+    [ -f "$u/power/control" ] && echo "$u"
+}
+usbawake_now() {                         # "USB-device-control disk-control", e.g. "auto auto" or "on on"
+    local u d; u=$(boot_usb_dev) || return 1; d=$(root_disk)
+    echo "$(cat "$u/power/control") $(cat "/sys/block/$d/device/power/control" 2>/dev/null || echo on)"
+}
+desc_usbawake() {
+    section
+    say "$(L "Mantiene siempre despierto el disco USB del que arranca la consola: una regla de udev ($USB_AWAKE_RULE)" "Keeps the USB drive the console boots from always awake: a udev rule ($USB_AWAKE_RULE)")"
+    say "$(L "pone power/control=on en ese dispositivo USB y en su disco. Los demás USB siguen con el ahorro de energía." "sets power/control=on on that USB device and its disk. Other USB devices keep their power saving.")"
+    say "$(L "Ahora: $(usbawake_now | awk '{print "USB " $1 ", disco " $2}') (auto = se duerme a los 2 s sin uso)." "Now: $(usbawake_now | awk '{print "USB " $1 ", disk " $2}') (auto = sleeps after 2 s idle).")"
+    say "$(L "POR QUÉ: desde la imagen v3.5.11, los discos USB (usb-storage) se duermen tras 2 s sin uso; con el sistema" "WHY: since image v3.5.11, USB disks (usb-storage) sleep after 2 s idle; with the system on that")"
+    say "$(L "  en ese disco, cada despertar puede dar un tirón. xhci_pci.ps5_ariel_lpm=0 no lo evita (solo apaga U1/U2)." "  disk, every wake-up can cause a stall. xhci_pci.ps5_ariel_lpm=0 doesn't prevent it (it only turns off U1/U2).")"
+    say "$(L "DESHACER: sudo rm $USB_AWAKE_RULE y reiniciar." "UNDO: sudo rm $USB_AWAKE_RULE and reboot.")"
+}
+check_usbawake() {
+    root_usb >/dev/null || return 2
+    usb_autosuspend_image || sudo test -f "$USB_AWAKE_RULE" || return 2
+    local vp; vp=$(root_usb); vp=${vp%% *}
+    grep -qs "ATTR{idVendor}==\"${vp%%:*}\", ATTR{idProduct}==\"${vp#*:}\"" "$USB_AWAKE_RULE" || return 1
+    [ "$(usbawake_now)" = "on on" ]
+}
+apply_usbawake() {
+    local vp vid pid u d; vp=$(root_usb) || return 1; vp=${vp%% *}; vid=${vp%%:*} pid=${vp#*:}
+    sudo tee "$USB_AWAKE_RULE" >/dev/null <<EOF || return 1
+# ps5-bazzite-toolbox (usbdisk block, usbawake part): the boot drive (USB $vid:$pid) never runtime-suspends.
+# Read after the image's 99-ps5-usb-power.rules. Undo: sudo rm $USB_AWAKE_RULE and reboot.
+ACTION=="add|bind|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="$vid", ATTR{idProduct}=="$pid", TEST=="power/control", ATTR{power/control}="on"
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*", ATTRS{idVendor}=="$vid", ATTRS{idProduct}=="$pid", TEST=="device/power/control", ATTR{device/power/control}="on"
+EOF
+    sudo restorecon "$USB_AWAKE_RULE" 2>/dev/null
+    sudo udevadm control --reload || return 1
+    u=$(boot_usb_dev) && echo on | sudo tee "$u/power/control" >/dev/null
+    d=$(root_disk); [ -f "/sys/block/$d/device/power/control" ] && echo on | sudo tee "/sys/block/$d/device/power/control" >/dev/null
+    return 0
+}
+
 # --- mouse ---------------------------------------------------------------------------------------
 # Game Mode (gamescope) ignores the desktop's pointer speed and acceleration: a mouse or a keyboard touchpad crawls
 # across a 4K screen. gamescope only has a multiplier, --mouse-sensitivity. gamescope-session-plus has no variable for
@@ -1140,10 +1335,15 @@ desc_consola() {
     say "$(L "POR QUÉ: el kernel de la PS5 escribe «Salina poller: lock busy, rescheduling» unas 390 veces por minuto con un" "WHY: the PS5 kernel writes «Salina poller: lock busy, rescheduling» about 390 times a minute with a")"
     say "$(L "DualSense conectado por Bluetooth, y con el nivel 7 llenan la consola de texto que aparece cuando gamescope" "DualSense connected over Bluetooth, and at level 7 they flood the text console that appears when gamescope")"
     say "$(L "pierde la pantalla. Los mensajes siguen en el diario (journalctl -k); solo sale menos por pantalla." "loses the display. The messages stay in the journal (journalctl -k); only the screen output is reduced.")"
+    ver_ge 3.5 && say "$(L "En esta imagen (v3.5 o posterior) ese mensaje ya es de depuración (no sale) y 'quiet' deja la consola en 4:" "On this image (v3.5 or later) that message is debug-only now (not shown) and 'quiet' keeps the console at 4:")" \
+                      "$(L "NO aplica, salvo que ya lo tuvieras puesto (entonces se sigue mostrando, para quitarlo)." "does NOT apply, unless you already had it set (then it is still shown, so you can remove it).")"
     say "$(L "DESHACER: sudo rm $CONSOLA_CONF y reinicia." "UNDO: sudo rm $CONSOLA_CONF and reboot.")"
 }
 check_consola() {
     [ -r /proc/sys/kernel/printk ] || return 2
+    # v3.5+ kernels log "Salina poller: lock busy" with pr_debug (kernel/patches/ps5-bluetooth.patch) and "quiet" keeps
+    # printk's console level at 4: nothing left to silence, unless this part was applied before
+    ver_ge 3.5 && [ ! -e "$CONSOLA_CONF" ] && return 2
     grep -qs -x "kernel.printk = $CONSOLA_VAL" "$CONSOLA_CONF" || return 1
     [ "$(cut -f1 /proc/sys/kernel/printk)" = 4 ]
 }
@@ -1920,7 +2120,18 @@ TX = {
     "legend_title": L("¿Qué es cada cosa?", "What is what?"),
     "legend_hint": L("También: pulsa (o pasa el ratón por) cualquier recuadro.", "Also: tap (or hover over) any box."),
     "temperature": L("Temperatura", "Temperature"), "thread": L("hilo", "thread"),
-    "zram_used": L("ocupa {0} de RAM", "uses {0} of RAM"), "on_disk": L("en disco {0} de {1}", "on disk {0} of {1}"),
+    "zram_used": L("comprimida: ocupa {0} de RAM", "compressed: takes {0} of RAM"),
+    "mem_title": L("Memoria: los {0} GB de la consola", "Memory: the console's {0} GB"),
+    "mem_fw": L("firmware", "firmware"), "mem_vram": L("VRAM", "VRAM"), "mem_prog": L("programas", "programs"),
+    "mem_gtt": L("gráfica en RAM (GTT)", "graphics in RAM (GTT)"), "mem_zram": L("zram", "zram"),
+    "mem_free": L("disponible", "available"),
+    "mem_zline": L("zram: {0} GB apartados ocupan {1} GB de RAM · caben {2} GB más", "zram: {0} GB set aside take {1} GB of RAM · room for {2} GB more"),
+    "mem_disk_ok": L("Swap en disco: {0} / {1} GB · sin usar: hay memoria de sobra", "Disk swap: {0} / {1} GB · unused: memory is fine"),
+    "mem_disk_bad": L("Swap en disco: {0} / {1} GB · se está usando: memoria agotada, tirones", "Disk swap: {0} / {1} GB · in use: memory exhausted, stutter"),
+    "mem_nodisk": L("Sin swap en disco", "No disk swap"),
+    "h_mem": L("Los 16 GB son una sola memoria para CPU y gráfica. El firmware de la PS5 se queda una parte; la VRAM es solo de la gráfica; el resto es la RAM de Linux, y dentro de ella están los programas, lo que la gráfica no cupo en la VRAM (GTT), la zram (memoria poco usada guardada comprimida; Linux la trata como un swap, pero está en la RAM) y lo disponible (incluye caché que se libera sola). «Disponible» cerca de 0 es normal: el margen real es lo que aún cabe en la zram. La cifra que importa al jugar es el swap en disco: mientras esté a 0, hay memoria suficiente.",
+                "The 16 GB are one memory for CPU and graphics. The PS5 firmware keeps a part; VRAM is the GPU's only; the rest is Linux's RAM, and inside it are the programs, what the GPU couldn't fit in VRAM (GTT), the zram (rarely used memory kept compressed; Linux treats it as swap, but it lives in RAM) and what is available (includes cache that frees itself). \"Available\" near 0 is normal: the real margin is what still fits in the zram. The number that matters while gaming is disk swap: while it is 0, there is enough memory."),
+    "on_disk": L("en disco: {0} / {1}", "on disk: {0} / {1}"), "on_disk_slow": L(" (tirones)", " (stutter)"),
     "measuring": L("midiendo cada 2 s desde {0}", "sampling every 2 s since {0}"),
     "stopped": L("parado ({0} medidas)", "stopped ({0} samples)"), "waiting": L("en espera", "waiting"),
     "more_ram": L("más RAM: {0} {1} GB", "most RAM: {0} {1} GB"),
@@ -1946,8 +2157,8 @@ TX = {
                "Normal RAM that the GPU borrows when it runs short of VRAM or for data it shares with the CPU. It comes out of Linux's RAM."),
     "h_ram": L("Memoria de Linux en uso: los 16 GB menos la VRAM. Con menos de 1 GB libre el sistema empieza a tirar de swap.",
                "Linux memory in use: the 16 GB minus the VRAM. With less than 1 GB free the system starts leaning on swap."),
-    "h_swap": L("Memoria que el sistema aparta para hacer sitio en la RAM. Primero zram: comprimida en la propia RAM («ocupa»). Si hay swap en disco, solo se usa con la zram llena («en disco»): más lenta, pero el juego no se cierra. Si crece mientras juegas: tirones y cortes de sonido.",
-                "Memory the system sets aside to make room in RAM. First zram: compressed in RAM itself (\"uses\"). If there is disk swap, it is only used when zram is full (\"on disk\"): slower, but the game doesn't get killed. If it grows while you play: stutter and audio dropouts."),
+    "h_swap": L("Lo que el sistema aparta de la RAM para hacer sitio. Arriba, la zram: lo guardado en ella y su límite (datos sin comprimir; el límite no es memoria reservada). «Comprimida» es lo que de verdad ocupa en la RAM: suele ser la mitad o menos. «En disco»: swap en el disco, que solo se usa con la zram llena; más lenta, pero el juego no se cierra. Si sube mientras juegas: tirones y cortes de sonido (se pone en naranja).",
+                "What the system sets aside from RAM to make room. On top, the zram: what it holds and its limit (uncompressed data; the limit is not reserved memory). \"Compressed\" is what it really takes in RAM: usually half or less. \"On disk\": disk swap, only used when zram is full; slower, but the game doesn't get killed. If it grows while you play: stutter and audio dropouts (it turns orange)."),
     "h_temp": L("Temperatura del chip. CPU y GPU son el mismo chip, con un solo sensor. El ventilador apunta a 80 °C; más de 90 °C es demasiado.",
                 "Chip temperature. CPU and GPU are the same chip, with a single sensor. The fan aims for 80 °C; over 90 °C is too much."),
     "h_top": L("Los programas que más VRAM usan ahora, y el que más RAM.", "The programs using the most VRAM right now, and the one using the most RAM."),
@@ -1968,12 +2179,16 @@ button.stop{background:#30363d}.grid{display:grid;grid-template-columns:repeat(2
 .ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.full{grid-column:1/-1}
 ul{margin:6px 0 0;padding-left:18px}li{margin:3px 0}.mu{color:var(--mu)}
 .card[title]{cursor:help}.help{display:none;color:var(--mu);font-size:13px;margin-top:6px}.card.open .help{display:block}
+.bar{display:flex;height:18px;border-radius:6px;overflow:hidden;margin:8px 0 6px;background:var(--line)}.bar i{display:block;height:100%}
+.lg{display:flex;flex-wrap:wrap;gap:3px 12px;font-size:13px;color:var(--mu)}.lg b{color:var(--tx);font-weight:600}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}.ml{font-size:13px;margin-top:6px}
 .k .q{opacity:.6}details summary{cursor:pointer}dl{margin:6px 0 0}dt{font-weight:600;margin-top:8px}dd{margin:2px 0 0;color:var(--mu)}
 </style></head><body>
 <h1>Monitor PS5</h1><div class="sub" id="sub">@@connecting@@</div>
 <div class="row"><button id="go">@@start@@</button></div>
 <div class="card full" id="ask" style="display:none;margin-bottom:12px"><div style="margin-bottom:8px">@@ask@@</div>
 <div class="row" style="margin:0"><button id="yes">@@save@@</button><button id="no" class="stop">@@no@@</button></div></div>
+<div class="card full" id="t_mem" style="margin-bottom:8px"><div class="k" id="mem_k">— <span class="q">ⓘ</span></div><div id="mem">—</div></div>
 <div class="grid" id="tiles"></div>
 <div class="card full" style="margin-top:8px" id="t_top"><div class="k">@@top_title@@ <span class="q">ⓘ</span></div><div id="top" class="mu">—</div></div>
 <div class="mu" id="saved" style="margin:0 2px 8px;font-size:13px"></div>
@@ -1984,7 +2199,7 @@ ul{margin:6px 0 0;padding-left:18px}li{margin:3px 0}.mu{color:var(--mu)}
 const X=@@TX@@;
 const f=(s,...a)=>s.replace(/\{(\d)\}/g,(_,i)=>a[i]);
 const T=[["cpu","CPU","%"],["gpu","GPU","%"],["vram","VRAM","GB"],["gtt","GTT","GB"],["ram","RAM","GB"],["swap","Swap","GB"],["temp",X.temperature,"°C"]];
-const HELP={cpu:X.h_cpu,gpu:X.h_gpu,vram:X.h_vram,gtt:X.h_gtt,ram:X.h_ram,swap:X.h_swap,temp:X.h_temp,top:X.h_top};
+const HELP={mem:X.h_mem,cpu:X.h_cpu,gpu:X.h_gpu,vram:X.h_vram,gtt:X.h_gtt,ram:X.h_ram,swap:X.h_swap,temp:X.h_temp,top:X.h_top};
 const $=id=>document.getElementById(id);
 let S=[],got=0,info={},running=false,session=0,timer=null;
 const g=b=>(b/1024).toFixed(1);
@@ -1995,20 +2210,32 @@ Object.keys(HELP).forEach(k=>{const c=$("t_"+k);if(!c)return;c.title=HELP[k];c.i
 function cls(k,x){const vt=info.vt||1;if(k=="vram")return x.vram/vt>=.9?"bad":x.vram/vt>=.8?"warn":"ok";
  if(k=="ram")return x.avail<512?"bad":x.avail<1024?"warn":"ok";if(k=="gpu")return x.gpu>=95?"warn":"ok";
  if(k=="cpu")return x.cpumax>=95?"warn":"ok";if(k=="temp")return (x.temp||0)>=90?"bad":(x.temp||0)>=80?"warn":"ok";
- if(k=="swap")return info.st&&x.swap>=info.st-64?"bad":"ok";return"ok"}
+ if(k=="swap")return info.st&&x.swap>=info.st-64?"bad":(x.disk||0)>64?"warn":"ok";return"ok"}
 function text(k,x){switch(k){case"cpu":return`${x.cpu}% <small>${X.thread} ${x.cpumax}%</small>`;case"gpu":return`${x.gpu}%`;
  case"vram":return`${g(x.vram)} <small>/ ${g(info.vt)}</small>`;case"gtt":return`${g(x.gtt)} <small>/ ${g(info.gt)}</small>`;
- case"ram":return`${g(x.ram)} <small>/ ${g(info.rt)}</small>`;case"swap":return`${g(x.swap)} <small>/ ${g(info.st)}</small>${info.zram?`<br><small>${f(X.zram_used,g(x.zram))}</small>`:""}${info.sd?`<br><small>${f(X.on_disk,g(x.disk||0),g(info.sd))}</small>`:""}`;
+ case"ram":return`${g(x.ram)} <small>/ ${g(info.rt)}</small>`;case"swap":{const d=x.disk||0,zd=x.swap-d,zt=(info.st||0)-(info.sd||0);
+  const disk=info.sd?`<br><small>${f(X.on_disk,g(d),g(info.sd))}${d>64?X.on_disk_slow:""}</small>`:"";
+  return info.zram?`${g(zd)} <small>/ ${g(zt)} zram</small><br><small>${f(X.zram_used,g(x.zram))}</small>${disk}`
+                  :`${g(x.swap)} <small>/ ${g(info.st)}</small>${disk}`}
  default:return x[k]==null?"—":`${x[k]}°`}}
 function max(k){return {cpu:100,gpu:100,vram:info.vt,gtt:info.gt,ram:info.rt,swap:info.st||1,temp:100}[k]||1}
 function spark(k){const c=$("c_"+k),w=c.width=c.clientWidth*devicePixelRatio,h=c.height=42*devicePixelRatio,x=c.getContext("2d");
  const d=S.slice(-150),m=max(k);x.clearRect(0,0,w,h);if(d.length<2)return;x.beginPath();
  d.forEach((s,i)=>{const px=i*w/(d.length-1),py=h-(Math.min(s[k]||0,m)/m)*(h-4)-2;i?x.lineTo(px,py):x.moveTo(px,py)});
  x.strokeStyle=getComputedStyle(document.body).getPropertyValue("--acc");x.lineWidth=2*devicePixelRatio;x.stroke()}
+const MC={fw:"#4a525c",vram:"#a371f7",prog:"#58a6ff",gtt:"#db61a2",zram:"#39c5cf",free:"#2ea04366"};
+function mem(x){const vt=info.vt||0,rt=info.rt||0,ph=Math.max(16384,rt+vt),zr=x.zram||0,gt=x.gtt||0,d=x.disk||0;
+ const seg=[["fw",ph-rt-vt],["vram",vt],["prog",Math.max(0,x.ram-gt-zr)],["gtt",gt],["zram",zr],["free",x.avail]];
+ $("mem_k").innerHTML=`${f(X.mem_title,Math.round(ph/1024))} <span class="q">ⓘ</span>`;
+ const zd=Math.max(0,x.swap-d),zt=(info.st||0)-(info.sd||0);
+ $("mem").innerHTML=`<div class="bar">${seg.map(([k,v])=>`<i style="width:${Math.max(0,v)/ph*100}%;background:${MC[k]}"></i>`).join("")}</div>
+ <div class="lg">${seg.map(([k,v])=>`<span><span class="sw" style="background:${MC[k]}"></span>${X["mem_"+k]} <b>${g(Math.max(0,v))}</b></span>`).join("")}</div>
+ ${info.zram?`<div class="ml mu">${f(X.mem_zline,g(zd),g(zr),g(Math.max(0,zt-zd)))}</div>`:""}
+ <div class="ml ${info.sd?(d>64?"warn":"ok"):"mu"}">${info.sd?f(d>64?X.mem_disk_bad:X.mem_disk_ok,g(d),g(info.sd)):X.mem_nodisk}</div>`}
 function draw(){const x=S[S.length-1];
  $("sub").textContent=`${info.host||"PS5"} · ${running?f(X.measuring,window._start||""):S.length?f(X.stopped,S.length):X.waiting}`;
  $("go").textContent=running?X.stop:X.start;$("go").className=running?"stop":"";
- if(!x)return;T.forEach(([k])=>{const e=$("v_"+k);e.innerHTML=text(k,x);e.className="v "+cls(k,x);spark(k)});
+ if(!x)return;mem(x);T.forEach(([k])=>{const e=$("v_"+k);e.innerHTML=text(k,x);e.className="v "+cls(k,x);spark(k)});
  $("top").innerHTML=x.top.length?x.top.map(([c,m])=>`${c} <b>${(m/1024).toFixed(1)} GB</b>`).join(" · ")+`<br><span class="mu">${f(X.more_ram,x.ramtop[0],(x.ramtop[1]/1024).toFixed(1))}</span>`:X.no_gpu_prog}
 function summary(s,err){if(!s||!s.vram&&s.vram!==0){return}
  let h=`<ul><li>${f(X.s_vram,g(s.vram),g(info.vt),g(s.gtt))}</li><li>${f(X.s_ram,g(s.ram),g(info.rt),g(s.minavail))}</li>
@@ -2250,6 +2477,7 @@ part_title() {                           # part_title PART -> what it does, in a
         bootlang) L "idioma y teclado desde el arranque" "language and keyboard from boot" ;;
         usbquirk) L "disco USB sin UAS (usb-storage.quirks)" "USB drive without UAS (usb-storage.quirks)" ;;
         disk) L "sin consultas SMART de KDE al disco" "no KDE SMART queries to the drive" ;;
+        usbawake) L "disco USB de arranque siempre despierto" "USB boot drive always awake" ;;
         bt) L "Bluetooth que se recupera solo al arrancar (ps5-bt-guard)" "Bluetooth that recovers by itself at boot (ps5-bt-guard)" ;;
         steambt) L "Bluetooth de Steam siempre activado" "Steam's Bluetooth always on" ;;
         mouse) L "ratón más rápido en el modo juego" "faster mouse in Game Mode" ;;
@@ -2350,6 +2578,9 @@ default_for() {
         bios|media) echo N ;;
         copiar) [ -n "$(nas_mnt)" ] && echo S || echo N ;;            # a choice, not a fix: only if you want them shared from the NAS
         gpu40) echo N ;;                 # silicon lottery: only if you want to try it
+        vram) img_owns_vram && echo N || echo S ;;   # v3.2+: the image sets VRAM and GTT itself
+        fans) is_oberon && echo N || echo S ;;       # Oberon: nothing to switch on, only the fan target
+        arranque) ver_ge 3.4 && echo N || echo S ;;  # v3.4.7+ fixed the splash
         swapdisco) echo N ;;             # disk space and, on USB, stall risk: only if games get killed for memory
         memoria) echo N ;;               # experimental, for heavy emulators: not yet A/B-compared with Bazzite's values
         *) echo S ;;
@@ -2475,7 +2706,7 @@ sudo journalctl --list-boots --no-pager 2>/dev/null | tail -6 | raw "$(L "últim
 
 # --- boot drive --------------------------------------------------------------------------------------
 head_ "$(L "Disco de arranque" "Boot drive")"
-src=$(findmnt -no SOURCE / | sed 's/\[.*//'); disk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
+disk=$(root_disk)
 props=$(udevadm info -q property -n "/dev/$disk" 2>/dev/null)
 if grep -q '^ID_BUS=usb' <<<"$props"; then
     info "USB $(sed -n 's/^ID_VENDOR_ID=//p' <<<"$props"):$(sed -n 's/^ID_MODEL_ID=//p' <<<"$props") $(sed -n 's/^ID_MODEL=//p' <<<"$props"), driver $(sed -n 's/^ID_USB_DRIVER=//p' <<<"$props")"
@@ -2493,7 +2724,7 @@ dev=$(gpu_dev)
 gb() { awk -v v="$(cat "$1" 2>/dev/null || echo 0)" 'BEGIN { printf "%.1f GB", v / 2^30 }'; }
 info "$(L "VRAM $(gb "$dev/mem_info_vram_total") (usada $(gb "$dev/mem_info_vram_used")), RAM prestada a la GPU (GTT) $(gb "$dev/mem_info_gtt_used")" "VRAM $(gb "$dev/mem_info_vram_total") (used $(gb "$dev/mem_info_vram_used")), RAM lent to the GPU (GTT) $(gb "$dev/mem_info_gtt_used")")"
 vt=$(cat "$dev/mem_info_vram_total" 2>/dev/null || echo 0)
-[ "$vt" -lt $((1 << 31)) ] && warn "$(L "VRAM menor de 2 GB: los juegos DX12/UE5 pueden caerse con 'Not enough memory' (bloque vram)" "VRAM below 2 GB: DX12/UE5 games may crash with 'Not enough memory' (block vram)")"
+! img_owns_vram && [ "$vt" -lt $((1 << 31)) ] && warn "$(L "VRAM menor de 2 GB: los juegos DX12/UE5 pueden caerse con 'Not enough memory' (bloque vram)" "VRAM below 2 GB: DX12/UE5 games may crash with 'Not enough memory' (block vram)")"
 check_k "$(L "Reinicios y fallos de la GPU" "GPU resets and failures")" "$P_GPU" warn
 [ "$(kcount "$P_GPU")" = 0 ] || info "$(L "Al entrar en el modo juego es un fallo conocido de la imagen; si coincide con un juego, es el juego." "On entering game mode this is a known image issue; if it coincides with a game, it's the game.")"
 [ "$(kcount "$P_GPU")" = 0 ] || [ "$(gpu_cu_now)" != 40 ] ||
@@ -2519,8 +2750,10 @@ fi
 
 # --- temperature and fans ------------------------------------------------------------------------------
 head_ "$(L "Temperatura y ventilador" "Temperature and fan")"
-t=$(sensors 2>/dev/null | awk '/^Tctl:|^edge:/ { gsub(/[+°C]/, "", $2); print int($2); exit }')
-if [ -z "$t" ]; then warn "$(L "No puedo leer la temperatura (sensors)" "Cannot read the temperature (sensors)")"
+# Only k10temp/amdgpu (chip_temp_path), never "sensors": reading the PS5's other sensors on old images could power it off
+t='' tp=$(chip_temp_path)
+[ -n "$tp" ] && t=$(awk '$1 > 0 { print int($1 / 1000) }' "$tp" 2>/dev/null)
+if [ -z "$t" ]; then warn "$(L "No puedo leer la temperatura (k10temp/amdgpu)" "Cannot read the temperature (k10temp/amdgpu)")"
 elif [ "$t" -ge 85 ]; then bad "$(L "Temperatura: $t °C" "Temperature: $t °C")"
 elif [ "$t" -ge 70 ]; then warn "$(L "Temperatura: $t °C (en reposo debería rondar 45 °C con ps5fan)" "Temperature: $t °C (at idle it should be around 45 °C with ps5fan)")"
 else ok "$(L "Temperatura: $t °C" "Temperature: $t °C")"; fi
@@ -2551,7 +2784,8 @@ if systemctl is-active -q firewalld 2>/dev/null; then
     if [ "$(fw_state)" = running ]; then ok "$(L "Cortafuegos funcionando (zona $(sudo firewall-cmd --get-default-zone 2>/dev/null))" "Firewall running (zone $(sudo firewall-cmd --get-default-zone 2>/dev/null))")"
     else fw_b=$(fw_bad); bad "$(L "Cortafuegos fallido: va con una zona mínima y no admite cambios${fw_b:+ (la zona $(fw_zone) usa $(echo $fw_b))}; bloque firewall" "Firewall failed: running with a minimal zone and accepting no changes${fw_b:+ (zone $(fw_zone) uses $(echo $fw_b))}; block firewall")"; fi
 fi
-info "$(L "Avisos 'Salina poller' (ruido del parche USB, no es un fallo): $(kcount "$P_SALINA")" "'Salina poller' warnings (USB patch noise, not a failure): $(kcount "$P_SALINA")")"
+ver_ge 3.5 ||                            # v3.5+ logs it only as a debug message: nothing to count
+    info "$(L "Avisos 'Salina poller' (ruido del parche USB, no es un fallo; solo imágenes anteriores a la v3.5): $(kcount "$P_SALINA")" "'Salina poller' warnings (USB patch noise, not a failure; images before v3.5 only): $(kcount "$P_SALINA")")"
 
 # --- settings (the setup blocks' own checks) ------------------------------------------------------
 head_ "$(L "Ajustes de la consola" "Console settings")"
@@ -3794,7 +4028,7 @@ fi
 
 # --- language ---------------------------------------------------------------------------------------
 # Many Steam builds take their language from Steam, i.e. from the Steam emulator's config next to the game,
-# often left in English (seen with Gears of War: E-Day, RUNE's steam_emu.ini "Language=english": no Spanish
+# often left in English (seen with two Steam builds whose steam_emu.ini said "Language=english": no Spanish
 # option in the game until it said "spanish"). Steam's names for the system language:
 steam_lang() {                          # a KDE session left at C.UTF-8 (plasma-localerc) says nothing: use the system's
     local l=${LANG:-}
@@ -4493,7 +4727,7 @@ pp_change_level() {
 }
 # Frame generation (Lossless Scaling) per game: PortProton 1.7.5+ has it built in (lsfg-vk, downloaded on first use)
 # and reads it from the game's .ppdb. Its own defaults (flow 0.1, fast model) look worse than ×2 at flow 0.5 with the
-# quality model, which kept Gears of War E-Day at ~100 fps on the PS5 (flow 1.0 ran out of GPU and stuttered).
+# quality model, which kept a heavy Unreal Engine 5 game at ~100 fps on the PS5 (flow 1.0 ran out of GPU and stuttered).
 FG_DEFAULTS='PW_USE_LS_FRAME_GEN=1 LSFG_MULTIPLIER=2 LSFG_FLOW_SCALE=0.5 LSFG_PERF_MODE=0'
 ppdb_get() { sed -n "s/^export $2=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$1" 2>/dev/null | tail -1; }
 ppdb_set() {                             # ppdb_set FILE VAR VALUE: replace its line, or add one
@@ -4510,7 +4744,7 @@ pp_framegen() {
         es)
     say "Generación de fotogramas (Lossless Scaling, la que trae PortProton): inventa un fotograma entre cada dos"
     say "reales, así que ves el doble de fps (×2) o el triple (×3)."
-    say "POR QUÉ: en juegos pesados se ve mucho más fluido (Gears of War E-Day: de ~25 a ~100 fps en pantalla)."
+    say "POR QUÉ: en juegos pesados se ve mucho más fluido (un Unreal Engine 5 pesado: de ~25 a ~100 fps en pantalla)."
     say "PRECIO: el mando responde algo más tarde (más cuantos menos fps reales dé el juego), algo más de GPU y VRAM,"
     say "y fantasmas en lo que se mueve rápido. No para juegos de reflejos, 2D o con mucho texto. Va mejor con"
     say "40-60 fps reales y la pantalla a 120 Hz sin límite de fps (menú rápido → Rendimiento)."
@@ -4520,7 +4754,7 @@ pp_framegen() {
         *)
     say "Frame generation (Lossless Scaling, the one built into PortProton): it invents a frame between every two"
     say "real ones, so you see double the fps (x2) or triple (x3)."
-    say "WHY: in heavy games it looks much smoother (Gears of War E-Day: from ~25 to ~100 fps on screen)."
+    say "WHY: in heavy games it looks much smoother (a heavy Unreal Engine 5 game: from ~25 to ~100 fps on screen)."
     say "COST: the controller responds a bit later (more so the fewer real fps the game gives), a bit more GPU and VRAM,"
     say "and ghosting on fast-moving things. Not for twitch games, 2D or text-heavy ones. Works best with"
     say "40-60 real fps and the screen at 120 Hz with no fps limit (quick menu → Performance)."

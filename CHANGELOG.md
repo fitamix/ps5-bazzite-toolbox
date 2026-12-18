@@ -5,6 +5,64 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Numeració
 
 ## [Sin publicar]
 
+## [1.20.0] - 2026-12-18
+
+### Añadido
+
+- **Monitor web, recuadro Memoria** (arriba, a lo ancho): una barra con los 16 GB de la consola repartidos en firmware,
+  VRAM, programas, gráfica en RAM (GTT), zram y disponible, con la cifra de cada parte; debajo, cuánto guarda la zram,
+  lo que ocupa de verdad y cuánto le cabe aún, y el swap en disco, en verde si está sin usar y en naranja si se usa
+  («memoria agotada, tirones»). Deja claro que GTT y zram están dentro de la RAM y que «disponible» cerca de 0 es normal.
+- **Monitor web, recuadro Swap**: separa la zram del swap en disco. Arriba, lo guardado en la zram y su límite (datos
+  sin comprimir); debajo, lo que de verdad ocupa en la RAM («comprimida») y el swap en disco, que se pone en naranja
+  con «(tirones)» en cuanto se usa. Antes mostraba la suma de las dos (p. ej. 6,6 / 22,6) y costaba de leer.
+
+- **Bloque `usbdisk`, parte nueva `usbawake`**: mantiene siempre despierto el disco USB del que arranca la consola.
+  Desde la imagen v3.5.11, `99-ps5-usb-power.rules` deja dormir los discos USB (`usb-storage`) tras 2 s sin uso y, con
+  el sistema en ese disco, cada despertar puede dar un tirón (`xhci_pci.ps5_ariel_lpm=0` no lo evita). Una regla de
+  udev (`/etc/udev/rules.d/99-zz-ps5-bazzite-toolbox-usb-awake.rules`), leída después de la de la imagen, pone
+  `power/control=on` solo en ese dispositivo y su disco, y se aplica también en el momento. No aplica si no arrancas
+  desde USB ni en imágenes anteriores a la v3.5.11.
+
+### Arreglado
+
+- **Detección del disco de arranque en imágenes v3.5 o posteriores**: ahí `/` es composefs (sin dispositivo de
+  bloque) y la toolbox no encontraba el disco, así que `usbquirk`, `disk` y el diagnóstico daban el disco por no USB.
+  Ahora lo busca en `/sysroot` o `/var` cuando `/` no es un disco.
+- **Versión de la imagen en v3.5.12**: ya no existe `/etc/ps5-bazzite-deck-version`; la versión se lee siempre que
+  falte del `deck=` de `/usr/share/ps5-bazzite-bootc/VERSION`, así que las comprobaciones por versión vuelven a funcionar.
+- **Deshacer de `cmdline.txt` peligroso**: los bloques `language` (`bootlang`), `usbdisk` (`usbquirk`), `vram`, `gpu40`,
+  `splash` y `fans` y los README decían «copia un `cmdline.txt.bak-*` encima». En las imágenes bootc `cmdline.txt`
+  lleva `ostree=/ostree/boot.N/<suma>` y una copia antigua puede apuntar a un despliegue que ya no existe (la consola no
+  arranca). Ahora dicen que se quite la opción a mano (en bootc, después `sudo ps5-bootc-sync`); las copias `.bak-*` se
+  siguen haciendo, solo de referencia.
+- **Bloque `vram` en imágenes v3.2 o posteriores**: ahí la imagen pone la VRAM (2 GB, una vez por instalación) y una GTT
+  de 10 GB (`ttm.pages_limit=2621440`). El bloque ya no se recomienda por defecto, da por buena la GTT de la imagen en vez
+  de exigir 12 GB (antes salía siempre pendiente), no avisa por debajo de 4 GB, y si pides 12 GB solo cambia
+  `ttm.pages_limit` (nunca `ttm.page_pool_size`). Quitado lo que quedaba de `/etc/ps5-bazzite-deck/vram-floor`, que la
+  imagen ya no usa. El diagnóstico ya no avisa de «VRAM menor de 2 GB» en esas imágenes. Las anteriores, como antes.
+- **Bloque `memory` en imágenes v3.2 o posteriores**: `swapdisco` no aplica (la imagen trae su propio fichero de swap
+  de 10 GB, `/var/swap/swapfile`; se apaga con `sudo touch /etc/ps5-bazzite-deck/swap-off`), salvo que ya lo tuvieras
+  puesto, y entonces se sigue mostrando para poder quitarlo. `zram` se sigue recomendando también ahí: con la zram de la
+  imagen (la mitad de la RAM, `zstd`) un emulador pesado la llenó a los 20-25 min y desbordó al disco USB con tirones;
+  con toda la RAM y `lz4`, 84 min sin tocar el disco (VivaLaVent #214). `memoria` explica que es una alternativa no
+  comparada con el diseño de la imagen.
+- **`swapdisco` con SELinux**: el fichero creado con `dd` no llevaba la etiqueta `swapfile_t` y, con SELinux activo,
+  podía no activarse al arrancar. Ahora se la pone (`chcon -t swapfile_t`, como la imagen con el suyo), también a uno ya
+  creado, y solo lo da por aplicado con la etiqueta.
+- **Bloque `fans` con Oberon**: `ps5-perf status` nunca dice «: on», así que el bloque salía siempre pendiente y con «sí»
+  por defecto. Con Oberon ya no se recomienda, no ofrece el modo tools (`ps5boost` al máximo pelea con Oberon y con el
+  ahorro de reloj de la GPU; si estaba activado, lo desactiva) y solo queda el objetivo del ventilador
+  (`ps5_fan.target=`).
+- **`kernelmsg` en imágenes v3.5 o posteriores**: no aplica (el mensaje «Salina poller» ya es de depuración y `quiet`
+  deja la consola en 4), salvo que ya estuviera aplicado; el diagnóstico solo cuenta esos mensajes en imágenes anteriores.
+- **`splash` en imágenes v3.4 o posteriores**: ya no se recomienda por defecto (la imagen arregló su pantalla de carga);
+  sigue disponible.
+- **`controller` (`bt`)**: no aplica cuando el `ps5-bt-revive` de la imagen ya recarga `btusb` si falta `hci0`, salvo
+  que ya tuvieras `ps5-bt-guard`.
+- **Temperatura en el diagnóstico**: leía `sensors`, que lee todos los sensores; ahora solo `k10temp`/`amdgpu`, como el
+  monitor (leer otros sensores de la PS5 en imágenes antiguas podía apagar la consola).
+
 ## [1.19.0] - 2026-12-15
 
 ### Añadido
@@ -603,7 +661,8 @@ Primera versión publicada.
 - Quien usaba la versión sin publicar (`ps5-toolbox.sh`): las respuestas de `~/.config/ps5-bazzite-postinstall.conf`
   pasan solas a `~/.config/ps5-bazzite-toolbox.conf`; los atajos se rehacen con el bloque `atajos`.
 
-[Sin publicar]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.19.0...HEAD
+[Sin publicar]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.20.0...HEAD
+[1.20.0]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.19.0...v1.20.0
 [1.19.0]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.18.1...v1.19.0
 [1.18.1]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.18.0...v1.18.1
 [1.18.0]: https://github.com/fitamix/ps5-bazzite-toolbox/compare/v1.17.0...v1.18.0

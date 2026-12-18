@@ -102,7 +102,7 @@ there is one, a system command that does the same.
 | 32 | `copias` | Copies with the NAS (copiarNas): see the current and recent ones, stop them | `copiarNas -e`, `copiarNas --parar` | — |
 | 33 | `espacio` | How much space each folder takes (also the `espacio` command and the Dolphin right-click) | `--space [folder]` | `du -bsh -- */ .[!.]*/ \| sort -h` |
 | **Diagnostics** (look only) | | | | |
-| 41 | `monitor` | Watch CPU, GPU, VRAM, RAM, swap, temperature and what uses the most | `--mem` | — (reads `/sys/class/drm/card*/device/mem_info_*`, `/proc/meminfo`, `sensors`…) |
+| 41 | `monitor` | Watch CPU, GPU, VRAM, RAM, swap, temperature and what uses the most | `--mem` | — (reads `/sys/class/drm/card*/device/mem_info_*`, `/proc/meminfo`, the chip temperature of `k10temp`/`amdgpu`…) |
 | 42 | `anterior` | Same with the previous boot (after a hang or a forced shutdown) | `--check --boot -1` | `journalctl -k -b -1` |
 | 43 | `revision` | Full check of this boot and saves the report | `--check` | `journalctl -k -b 0` and `journalctl -b 0` (the toolbox also interprets them) |
 | 44 | `kernel` | Watch the kernel live (Ctrl+C returns) | `--watch` | `sudo journalctl -k -f -n 0` |
@@ -197,14 +197,14 @@ detects or asks.
 | [`usbdisk`](#usbdisk) | USB boot drive without UAS (`usb-storage.quirks`) and without KDE SMART queries | yes | reboot |
 | [`controller`](#controller) | Reloads Bluetooth if it boots without an adapter (original PS5) and keeps Steam's Bluetooth enabled | yes | no |
 | [`mouse`](#mouse) | Faster mouse in Game Mode (gamescope multiplier) | **no** (your choice) | no |
-| [`splash`](#splash) | Boot without the loading screen (the logo), which once left it hung | yes | reboot |
-| [`kernelmsg`](#kernelmsg) | Fewer kernel messages on the text screen (the "Salina poller" flood) | yes | no |
+| [`splash`](#splash) | Boot without the loading screen (the logo), which once left it hung | yes (**no** on v3.4+: the image fixed its splash) | reboot |
+| [`kernelmsg`](#kernelmsg) | Fewer kernel messages on the text screen (the "Salina poller" flood) | yes (not applicable on v3.5+) | no |
 | [`warmreboot`](#warmreboot) | Warm reboot (without going through the loader), and `ps5-hdmi-kick` to recover the picture if it comes up black | **no** (experimental) | no |
 | **Performance** (`performance`) | | | |
-| [`vram`](#vram) | Memory reserved for the GPU and a 12 GB GTT (the GPU may borrow RAM) | yes | power off |
+| [`vram`](#vram) | Memory reserved for the GPU and a 12 GB GTT (the GPU may borrow RAM) | yes (**no** on v3.2+: the image sets both) | power off |
 | [`gpu40`](#gpu40) | All 40 GPU compute units instead of 36 | **no** (try it yourself) | power off |
-| [`memory`](#memory) | Compressed swap (zram) the size of all the RAM with `lz4`; swap on disk behind it; memory settings for heavy emulators | zram yes; the rest **no** | reboot (zram) |
-| [`fans`](#fans) | Fan control and target temperature | yes | no |
+| [`memory`](#memory) | Compressed swap (zram) the size of all the RAM with `lz4`; swap on disk behind it; memory settings for heavy emulators | zram yes (also on v3.2+); the rest **no** | reboot (zram) |
+| [`fans`](#fans) | Fan control and target temperature | yes (**no** with Oberon: only the target is left) | no |
 | **NAS** (`nas`) | | | |
 | [`nas`](#nas) | With a NAS: mounts the share over SMB and links the EmuDeck/ES-DE ROMs; the `copiarNas` command; emulator BIOS and ES-DE images from the NAS | yes, if you already gave its details (BIOS and images, no) | no |
 | **Games and emulators** (`games`) | | | |
@@ -280,14 +280,19 @@ sudo cp /efi/cmdline.txt /efi/cmdline.txt.bak-$(date +%Y%m%d-%H%M%S)
 sudo sed -i 's/$/ locale.LANG=es_ES.UTF-8 vconsole.keymap=es/' /efi/cmdline.txt     # a single line; check first that they are not there already
 ```
 
-**UNDO:** `sudo cp /efi/cmdline.txt.bak-<date> /efi/cmdline.txt`. Takes effect after a reboot.
+**UNDO:** remove `locale.LANG=…` and `vconsole.keymap=…` from `/efi/cmdline.txt` by hand (`sudo nano
+/efi/cmdline.txt`; on bootc images, then `sudo ps5-bootc-sync`). Takes effect after a reboot.
+Keep the `cmdline.txt.bak-<date>` copies only as a reference: **don't copy one back over `cmdline.txt`**. On bootc
+images `cmdline.txt` carries `ostree=/ostree/boot.N/<checksum>`, and an old copy can point at a deployment that no
+longer exists (the console wouldn't boot).
 
 #### `usbdisk`
 
-Care for the USB drive the console boots from. It has two parts:
+Care for the USB drive the console boots from. It has three parts:
 
 - `usbquirk` — USB drive without UAS
 - `disk` — No KDE SMART queries
+- `usbawake` — USB boot drive always awake
 
 ##### USB drive without UAS (`usbquirk`)
 
@@ -304,7 +309,9 @@ lsusb                                          # the VID:PID of your disk, e.g. 
 sudo sed -i 's/$/ usb-storage.quirks=21c4:0003:u/' /efi/cmdline.txt     # a single line; change the VID:PID to yours
 ```
 
-**UNDO:** `sudo cp /efi/cmdline.txt.bak-<date> /efi/cmdline.txt`. Takes effect after a reboot.
+**UNDO:** remove `usb-storage.quirks=…` from `/efi/cmdline.txt` by hand (`sudo nano /efi/cmdline.txt`; on bootc
+images, then `sudo ps5-bootc-sync`). Takes effect after a reboot. The `.bak-*` copies are only a reference (see
+[`bootlang`](#cmdline)).
 
 ##### No KDE SMART queries (`disk`)
 
@@ -325,6 +332,28 @@ kwriteconfig6 --file kded6rc --group Module-smart --key autoload false
 
 **UNDO:** `sudo rm /etc/polkit-1/rules.d/50-ps5-no-kde-smart.rules; sudo systemctl restart polkit; sudo systemctl enable --now smartd`.
 
+##### USB boot drive always awake (`usbawake`)
+
+**WHAT IT DOES:** a udev rule, `/etc/udev/rules.d/99-zz-ps5-bazzite-toolbox-usb-awake.rules`, that sets
+`power/control=on` on the USB device the console boots from and on its disk. It also applies it right away, without
+a reboot. Other USB devices keep the image's power saving. Not applicable if you do not boot from USB, nor on images
+that don't put USB disks to sleep (before v3.5.11).
+**WHY:** since image v3.5.11, `99-ps5-usb-power.rules` lets USB disks (`usb-storage`) sleep after 2 s idle. With the
+system on that disk, every wake-up can cause a stall. `xhci_pci.ps5_ariel_lpm=0` doesn't prevent it: it only turns off
+the link's U1/U2 states.
+
+```sh
+lsusb                                          # the VID:PID of your disk, e.g. 21c4:0003
+printf '%s\n' \
+  'ACTION=="add|bind|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="21c4", ATTR{idProduct}=="0003", TEST=="power/control", ATTR{power/control}="on"' \
+  'ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*", ATTRS{idVendor}=="21c4", ATTRS{idProduct}=="0003", TEST=="device/power/control", ATTR{device/power/control}="on"' |
+  sudo tee /etc/udev/rules.d/99-zz-ps5-bazzite-toolbox-usb-awake.rules
+sudo restorecon /etc/udev/rules.d/99-zz-ps5-bazzite-toolbox-usb-awake.rules
+sudo udevadm control --reload                  # takes effect at the next boot; for now: echo on | sudo tee .../power/control
+```
+
+**UNDO:** `sudo rm /etc/udev/rules.d/99-zz-ps5-bazzite-toolbox-usb-awake.rules` and reboot.
+
 #### `controller`
 
 Making Bluetooth and the controller always work. It has two parts:
@@ -339,7 +368,9 @@ Making Bluetooth and the controller always work. It has two parts:
 **WHAT IT DOES:** installs `ps5-bt-guard`, a service that at boot and on wake checks that Bluetooth has an
 adapter and, if not, reloads the `btusb` driver (up to 2 times). Only on consoles with the IW620 chip (original PS5).
 **WHY:** the IW620 sometimes does not respond after its first restart and Bluetooth boots without an adapter
-("No default controller available"); the image's `ps5-bt-revive` does not recognize that error.
+("No default controller available"); the image's `ps5-bt-revive` does not recognize that error. **Not applicable**
+when the image's `ps5-bt-revive` already treats a missing `hci0` as hung and reloads `btusb` (recent images), unless
+you had already installed `ps5-bt-guard` (then it is still shown, so you can remove it).
 **By hand:** `/usr/local/sbin/ps5-bt-guard` and `/etc/systemd/system/ps5-bt-guard.service` (the script's `apply_bt`
 function); what it does is equivalent to:
 
@@ -394,6 +425,9 @@ Game Mode again.
 `/efi/cmdline.txt`, with a backup first. It only shows the Bazzite logo; without it you see the boot text.
 **WHY:** once it left a Lexar boot stopped for 3 minutes (`plymouth-read-write.service`) until pressing
 `Ctrl+Alt+F3`, and it adds nothing.
+**On image v3.4 or later it is not recommended** (no by default): the image fixed its splash
+(`plymouth.ignore-serial-consoles` in v3.4.7 and the `spinner` theme in v3.4.8). It is still available if you prefer
+to see the boot text.
 
 **What it does not touch, even though it delays boot:**
 
@@ -411,7 +445,8 @@ sudo cp /efi/cmdline.txt /efi/cmdline.txt.bak && sudo sed -i 's/$/ plymouth.enab
 systemd-analyze; systemd-analyze blame | head     # after rebooting: how long it takes and what
 ```
 
-**UNDO:** remove `plymouth.enable=0 rd.plymouth=0` from `/efi/cmdline.txt` (or copy a `.bak-*` over it).
+**UNDO:** remove `plymouth.enable=0 rd.plymouth=0` from `/efi/cmdline.txt` by hand (`sudo nano /efi/cmdline.txt`; on
+bootc images, then `sudo ps5-bootc-sync`). The `.bak-*` copies are only a reference (see [`bootlang`](#cmdline)).
 
 #### `kernelmsg`
 
@@ -423,6 +458,9 @@ right away with `sudo sysctl -w kernel.printk="4 4 1 7"`.
 DualSense is connected over Bluetooth. With the console level at 7 they flood the text console you see when gamescope
 loses the display. The messages still go to the journal (`journalctl -k`); only the screen output is reduced.
 Done when the file has that value and `/proc/sys/kernel/printk` starts with 4.
+**Not applicable on image v3.5 or later:** there the message is `pr_debug` (not shown) and `quiet` keeps the console
+level at 4, unless you had already applied it (then it is still shown, so you can remove it). The diagnosis only counts
+the "Salina poller" messages on older images.
 
 **UNDO:** `sudo rm /etc/sysctl.d/20-consola-silenciosa.conf` and reboot.
 
@@ -469,12 +507,19 @@ journalctl -b -u ps5-hdmi-kick                 # what it did on this boot
   the image advises against it. What is reserved for the GPU stops being available as RAM.
 - **The GTT**, how much normal RAM Linux may lend the GPU when VRAM is full. After you choose the VRAM it asks (yes by
   default) whether to add `ttm.pages_limit=3145728 ttm.page_pool_size=3145728` to `/efi/cmdline.txt`, with a backup first
-  (`cmdline.txt.bak-<date>`). That is 12 GB: the GPU may borrow RAM up to that limit; without it the kernel limit is half
+  (`cmdline.txt.bak-<date>`). That is 12 GB: the GPU may borrow RAM up to that limit; without it the kernel limit is
+half
   the RAM. **It reserves nothing**: it only uses the RAM the game needs. The answer is saved as `VRAM_GTT=on|off`; the
   block counts as applied only with the `ttm` parameters, unless you said no.
 
-**WHY:** with 512 MB, DX12/UE5 games crash with *Not enough memory*. Since image v3.0.2, Game Mode keeps a 512 MiB VRAM
-floor for its own picture (`/etc/ps5-bazzite-deck/vram-floor`), so a game that fills VRAM no longer knocks it out
+**On image v3.2 or later the image owns both** and the block is **not recommended** (no by default): `ps5-first-boot` sets
+2 GB of VRAM once per install (markers in `/var/lib/ps5-bazzite-deck/`), and the image's kernel options give a 10 GB GTT
+(`ttm.pages_limit=2621440`). There it recommends the image's 2 GB, doesn't ask for confirmation below 4 GB, counts the
+image's GTT as applied and, if you ask for 12 GB (no by default), only writes `ttm.pages_limit=3145728`, never
+`ttm.page_pool_size`: `ps5-kargs-restore` and `ps5-bootc-sync` keep your value instead of the image's.
+
+**WHY (images before v3.2):** with 512 MB, DX12/UE5 games crash with *Not enough memory*. Since image v3.0.2, Game Mode
+keeps a 512 MiB VRAM floor for its own picture, so a game that fills VRAM no longer knocks it out
 (*Failed to pin framebuffer*). That is why **4 GB VRAM + 12 GB GTT** is enough for heavy PC games and leaves much more RAM
 to emulators than 6 GB. Measured: a heavy Unreal Engine PC game for 40 minutes with VRAM full and up to 1.4 GB spilled to
 GTT, no closes; a Switch 2 emulator ran more than 2 h before memory stutters, versus ~35 min at 6 GB.
@@ -488,7 +533,9 @@ grep -q ttm.pages_limit /efi/cmdline.txt || sudo sed -i -E 's/[[:space:]]*$/ ttm
 ```
 
 **UNDO:** `sudo cp /efi/vram.txt.orig /efi/vram.txt` and remove `ttm.pages_limit=…` and `ttm.page_pool_size=…` from
-`/efi/cmdline.txt` (or copy a `cmdline.txt.bak-*` over it). Takes effect only after **powering off** and booting with the loader.
+`/efi/cmdline.txt` by hand; on v3.2+ put the image's `ttm.pages_limit=2621440` back instead (on bootc, then
+`sudo ps5-bootc-sync`). The `.bak-*` copies are only a reference (see [`bootlang`](#cmdline)). Takes effect only after
+**powering off** and booting with the loader.
 
 #### `gpu40`
 
@@ -507,7 +554,8 @@ sudo sed -i -E 's/ *amdgpu\.ps5_cu_unlock=[0-9]+//' /efi/cmdline.txt            
 sudo dmesg | grep active_cu_number                                                # after booting: 40 or 36
 ```
 
-**UNDO:** option 52 → `gpu40` and choose 36. Takes effect only after **powering off** and booting with the loader.
+**UNDO:** option 52 → `gpu40` and choose 36 (or remove `amdgpu.ps5_cu_unlock=3` from `/efi/cmdline.txt` by hand; on
+bootc images, then `sudo ps5-bootc-sync`). Takes effect only after **powering off** and booting with the loader.
 
 #### `memory`
 
@@ -527,6 +575,13 @@ How the RAM is shared out and held when a game or an emulator fills it. It has t
 
 It goes in a separate file (`/etc/systemd/zram-generator.conf.d/90-ps5-bazzite-toolbox.conf`), without touching Bazzite's.
 Takes effect after a reboot, including the warm reboot: the zram is created on every boot.
+
+**Also recommended on image v3.2 or later.** The image has its own memory design: Bazzite's zram (half the RAM,
+`zstd`) with a 10 GB swap file below it (`/var/swap/swapfile`, `ps5-swapfile`), which turns an out-of-memory kill into a
+slowdown. Measured on an original PS5 (v3.5.12, booting from USB) with a heavy emulator: the half-size zram filled up in
+20-25 min and spilled to the swap file on the USB disk (stalls up to 1.4 s); with `zram-size = ram` and `lz4`, 84 min
+without touching the disk ([VivaLaVent #214](https://github.com/VivaLaVent/ps5-bazzite-deck/issues/214)). The image's
+file stays below as a reserve; to switch it off: `sudo touch /etc/ps5-bazzite-deck/swap-off`.
 
 **WHY the size:** big games fill it and, with no free swap, the system closes them. The zram reserves nothing:
 it only uses RAM for what it actually stores.
@@ -580,10 +635,18 @@ asks for more than 14 GB: without it, it was closed after 9 minutes; with it, it
 system for a few seconds. That is why it is not applied by default: use it if games get closed for memory, and remove it if you
 notice the mouse freezing. The monitor ([option 41](#diagnostics) and [web](#monitorweb)) tells you how much of the disk was used.
 **It asks:** size in GB (8, 16, 24 or 32; 16 recommended; 0 = remove it). It checks that 20 GB more remain free.
+**SELinux:** a file made with `dd` lacks the `swapfile_t` label, and with SELinux enforcing the swap may not be switched
+on at boot. The block labels it (`chcon -t swapfile_t`, as the image's `ps5-swapfile` does with its own), also a swap
+file made by an earlier toolbox version, and only counts it as applied with the label.
+**Not applicable on image v3.2 or later**, unless you had already applied it (then it is still shown, so you can remove
+it): the image has its own 10 GB swap file (`/var/swap/swapfile`) below the zram; `sudo touch /etc/ps5-bazzite-deck/swap-off`
+switches it off.
 
 ```sh
 sudo dd if=/dev/zero of=/var/swapfile bs=1M count=16384 status=progress   # on btrfs: sudo btrfs filesystem mkswapfile --size 16g /var/swapfile
-sudo chmod 600 /var/swapfile && sudo mkswap /var/swapfile && sudo swapon -p 10 /var/swapfile
+sudo chmod 600 /var/swapfile && sudo mkswap /var/swapfile
+sudo chcon -t swapfile_t /var/swapfile                 # SELinux
+sudo swapon -p 10 /var/swapfile
 printf '# ps5-bazzite-toolbox (bloque swapdisco)\n/var/swapfile none swap defaults,pri=10,nofail 0 0\n' | sudo tee -a /etc/fstab
 ```
 
@@ -610,7 +673,9 @@ are the two parts above, and nothing of the board's overclocking or memory carve
 **WHY EXPERIMENTAL:** on an original PS5 with 4 GB VRAM and all four settings on, a Switch 2 emulator ran more than
 2 h without memory stutters and pressure stayed under 7 %. Before (VRAM 6 GB, ~8.7 GB of RAM for Linux,
 lichii-bc250 v21) the biggest area load had memory pressure at 3.5 % at most and 8 GB in swap. It has not been compared
-with Bazzite's values in the same session yet. That is why it is not applied by default.
+with Bazzite's values in the same session yet. That is why it is not applied by default. On image v3.2 or later the
+image has its own memory design (2 GB VRAM, 10 GB GTT, zram and its swap file): this is an alternative that has not been
+compared with it either.
 
 ```sh
 printf 'vm.swappiness = 10\n' | sudo tee /etc/sysctl.d/99-ps5-memoria-swappiness.conf
@@ -663,10 +728,18 @@ sudo sed -i 's/$/ ps5_fan.target=75/' /efi/cmdline.txt     # and reboot
 cat /sys/module/ps5_fan/parameters/target                   # the target in use
 ```
 
-**It asks:** perf or tools (if the image ships `ps5-perf`), and the target temperature (60–85 °C up to v2.7.x; 60–91 on
-v2.8.1+).
+**With Oberon** (v3.4.10+, original PS5 and Slim; detected by `/sys/module/mp1/parameters/oberon_supported` = `Y` or
+`ps5-perf status` showing `governors: oberon`): the image's governor hands the clocks to the PS5's firmware under load and
+`ps5-perf` has no on/off any more, so the perf and tools modes don't apply and the block is **not recommended** (no by
+default). The tools mode is never offered: `ps5boost` forcing CPU/GPU to the maximum fights Oberon and the GPU's clock
+gating; if `ps5fan`/`ps5boost` were enabled, the block counts as pending and disables them. Only the fan target
+(`ps5_fan.target=`) is left, while the image has it (v3.5.12 does).
+
+**It asks:** perf or tools (if the image ships `ps5-perf` and there is no Oberon), and the target temperature (60–85 °C
+up to v2.7.x; 60–91 on v2.8.1+).
 **UNDO:** perf → `ps5-perf off`; tools → `sudo systemctl disable --now ps5fan ps5boost`; target → empty in the
-block (goes back to the factory 80 °C; on v2.8.1+ it removes `ps5_fan.target=` from `cmdline.txt`).
+block (goes back to the factory 80 °C; on v2.8.1+ it removes `ps5_fan.target=` from `cmdline.txt`; by hand, remove it
+yourself and on bootc run `sudo ps5-bootc-sync`). The `.bak-*` copies are only a reference (see [`bootlang`](#cmdline)).
 
 ### NAS (`nas`)
 
@@ -1345,7 +1418,7 @@ stays there so you can retry.
 
 | File or folder | Block (part) | Backup |
 |---|---|---|
-| `/efi/cmdline.txt` | `usbdisk` (`usbquirk`), `language` (`bootlang`), `vram`, `gpu40`, `splash`, `fans` (v2.8.1+) | `/efi/cmdline.txt.bak-<date>` before each change |
+| `/efi/cmdline.txt` | `usbdisk` (`usbquirk`), `language` (`bootlang`), `vram`, `gpu40`, `splash`, `fans` (v2.8.1+) | `/efi/cmdline.txt.bak-<date>` before each change, **only as a reference**: to undo, remove the option by hand (on bootc, then `sudo ps5-bootc-sync`); an old copy can carry an `ostree=` that no longer exists |
 | `/efi/vram.txt` | `vram` | `/efi/vram.txt.orig` (the first time) |
 | `~/.config/environment.d/90-ps5-bazzite-toolbox-keyboard.conf`, `~/.config/plasma-localerc` | `language` (`locale`) | `plasma-localerc.bak-<date>` |
 | `~/.config/environment.d/91-ps5-bazzite-toolbox-mouse.conf` | `mouse` | — |
@@ -1357,6 +1430,7 @@ stays there so you can retry.
 | `/usr/local/sbin/ps5-bt-guard`, `/etc/systemd/system/ps5-bt-guard.service` | `controller` (`bt`) | — |
 | `~/.local/share/ps5-bazzite-toolbox/steam-bt-on.sh`, `~/.config/systemd/user/ps5-steam-bt.service`; changes `"Enabled"` of `"Bluetooth"` in `~/.local/share/Steam/config/config.vdf` | `controller` (`steambt`) | — |
 | `/etc/polkit-1/rules.d/50-ps5-no-kde-smart.rules`, `~/.config/kded6rc` | `usbdisk` (`disk`) | — |
+| `/etc/udev/rules.d/99-zz-ps5-bazzite-toolbox-usb-awake.rules` | `usbdisk` (`usbawake`) | — |
 | `~/.config/ktrashrc` (`UseSizeLimit` of your trash) | `trash` | `ktrashrc.bak-<date>` |
 | `/etc/sysctl.d/20-consola-silenciosa.conf` | `kernelmsg` | `sudo rm` it |
 | `/etc/firewalld/zones/<zone>.xml` (the zone without the services whose module is missing) | `firewall` | — |
